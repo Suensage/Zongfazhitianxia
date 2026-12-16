@@ -1,0 +1,18 @@
+# build / local artifacts
+/out/
+/release/
+*.log
+*.pdb
+*.dll
+*.zip
+
+# exports / personal data
+导出/
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+__pycache__/

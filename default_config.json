@@ -1,0 +1,127 @@
+{
+  "命名模式": [
+    {
+      "Id": "name_mode.human_western",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconCulture",
+      "BoolVal": false,
+      "TextVal": "name_mode.human_western",
+      "Tooltip": "name_mode.human_western Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetHumanWestern"
+    },
+    {
+      "Id": "name_mode.other_species_assimilation",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconWarriors",
+      "BoolVal": false,
+      "TextVal": "name_mode.other_species_assimilation",
+      "Tooltip": "name_mode.other_species_assimilation Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetOtherSpeciesAssimilation"
+    },
+    {
+      "Id": "naming.generation_char",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconCulture",
+      "BoolVal": true,
+      "TextVal": "naming.generation_char",
+      "Tooltip": "naming.generation_char Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetGenerationChar"
+    }
+  ],
+  "词库风格": [
+    {
+      "Id": "name_mode.word_style_realistic",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconReligion",
+      "BoolVal": true,
+      "TextVal": "name_mode.word_style_realistic",
+      "Tooltip": "name_mode.word_style_realistic Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetRealisticWordLibraries"
+    }
+  ],
+  "种族命名配置": [
+    { "Id": "name_style.human", "Type": "TEXT", "TextVal": "" },
+    { "Id": "name_style.elf", "Type": "TEXT", "TextVal": "" },
+    { "Id": "name_style.orc", "Type": "TEXT", "TextVal": "" },
+    { "Id": "name_style.dwarf", "Type": "TEXT", "TextVal": "" },
+    { "Id": "name_style.schema_version", "Type": "TEXT", "TextVal": "" }
+  ],
+  "编年与史官": [
+    {
+      "Id": "imperial.visuals",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconKings",
+      "BoolVal": true,
+      "TextVal": "imperial.visuals",
+      "Tooltip": "imperial.visuals Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetImperialVisuals"
+    },
+    {
+      "Id": "heavenly_pen.enabled",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconCulture",
+      "BoolVal": false,
+      "TextVal": "heavenly_pen.enabled",
+      "Tooltip": "heavenly_pen.enabled Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetHeavenlyPen"
+    },
+    {
+      "Id": "chronicle.takeover",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconClock",
+      "BoolVal": true,
+      "TextVal": "chronicle.takeover",
+      "Tooltip": "chronicle.takeover Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetChronicleTakeover"
+    },
+    {
+      "Id": "genealogy.save_compression",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconClock",
+      "BoolVal": false,
+      "TextVal": "genealogy.save_compression",
+      "Tooltip": "genealogy.save_compression Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetGenealogySaveCompression"
+    }
+  ],
+  "军事与战争": [
+    {
+      "Id": "military.normal_war_policy",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconKings",
+      "BoolVal": true,
+      "TextVal": "military.normal_war_policy",
+      "Tooltip": "military.normal_war_policy Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetNormalWarPolicy"
+    },
+    {
+      "Id": "military.war_loyalty",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconWarriors",
+      "BoolVal": true,
+      "TextVal": "military.war_loyalty",
+      "Tooltip": "military.war_loyalty Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetWarLoyalty"
+    },
+    {
+      "Id": "military.veteran",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconWarriors",
+      "BoolVal": true,
+      "TextVal": "military.veteran",
+      "Tooltip": "military.veteran Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetVeteran"
+    }
+  ],
+  "寿命与人口": [
+    {
+      "Id": "realistic.lifespan",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/iconClock",
+      "BoolVal": true,
+      "TextVal": "realistic.lifespan",
+      "Tooltip": "realistic.lifespan Description",
+      "Callback": "Chinese_Name.NameModeSettings:SetRealisticLifespan"
+    }
+  ]
+}

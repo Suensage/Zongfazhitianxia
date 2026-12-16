@@ -1,0 +1,38 @@
+using System.Collections.Generic;
+using Chinese_Name.utils;
+using HarmonyLib;
+using NeoModLoader.api.attributes;
+
+namespace Chinese_Name;
+
+public class KingdomNamePatch : IPatch
+{
+    public void Initialize()
+    {
+        new Harmony(nameof(set_kingdom_name)).Patch(AccessTools.Method(typeof(Kingdom), nameof(Kingdom.newCivKingdom)),
+            postfix: new HarmonyMethod(AccessTools.Method(GetType(), nameof(set_kingdom_name))));
+        new Harmony(nameof(set_kingdom_motto)).Patch(AccessTools.Method(typeof(Kingdom), nameof(Kingdom.getMotto)),
+            prefix: new HarmonyMethod(AccessTools.Method(GetType(), nameof(set_kingdom_motto))));
+    }
+    [Hotfixable]
+private static void set_kingdom_name(Kingdom __instance, Actor pActor)
+{
+    // 国号生成收口到 RealmNamer：建国与 P3 改朝共用同一套模板与参数（宪法 11.9.1(1)）。
+    RealmNamer.RenameKingdom(__instance, true, pActor);
+}
+    private static bool set_kingdom_motto(Kingdom __instance)
+    {
+        if (__instance == null || __instance.data == null) return true;
+        if (!string.IsNullOrWhiteSpace(__instance.data.motto)) return true;
+        var generator = CN_NameGeneratorLibrary.Instance.get("kingdom_mottos");
+        if (generator == null) return true;
+
+        var para = new Dictionary<string, string>();
+
+        ParameterGetters.GetKingdomParameterGetter(generator.parameter_getter)(__instance, para);
+
+        __instance.data.motto = generator.GenerateName(para);
+        return true;
+    }
+
+}

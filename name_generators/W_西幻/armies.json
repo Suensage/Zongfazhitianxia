@@ -1,0 +1,9 @@
+[
+  {
+    "id": "army_name",
+    "default_template": { "format": "$kingdom$#-#$city$#-#<军号:designation>" },
+    "templates": [
+      { "format": "$kingdom$#-#$city$#-#<军号:designation>", "weight": 1 }
+    ]
+  }
+]
