@@ -391,6 +391,8 @@ internal static class ChronicleExport
             return "久无君，王纲解纽，诸城各自自立，国遂除";
         if (pReport.endCause == CountryRemovalCause.Disaster)
             return "罹灾而亡";
+        if (pReport.endCause == "Amnesty")
+            return "受" + (string.IsNullOrEmpty(pReport.endRelatedKingdomName) ? "官府" : pReport.endRelatedKingdomName) + "招安，部众归籍，流寇之号遂除";
         return string.Empty;
     }
 
@@ -1134,10 +1136,8 @@ internal static class ChronicleExport
         if (pRecord.restorationRole == "首领") return "起兵领众";
         if (pRecord.restorationRole == "继领") return "继领义军";
         if (pRecord.restorationRole == "摄政") return "摄理义军";
-        if (pRecord.fromId < 0L) return "开国即位";
-        if (pRecord.restored) return "复辟";
-        if (pRecord.accessionKind == AccessionKinds.Provisional) return "摄政";
-        if (AccessionKinds.IsUsurpation(pRecord.accessionKind)) return "篡位";
+        // 2026-12-21：改朝（DynastyFounded）判断要先于「fromId<0 → 开国即位」：
+        //   流寇建国=改朝（同王改朝）时 fromId 可能为 -1，原先会读成「开国即位」而不是「改朝」。
         if (pRecord.accessionKind == AccessionKinds.DynastyFounded)
         {
             if (pFoundingCause == DynastyFoundingCause.LordSuccession) return "领主代立";
@@ -1146,6 +1146,10 @@ internal static class ChronicleExport
             if (pFoundingCause == DynastyFoundingCause.RestorationWithdrawal) return "撤称改朝";
             return "改朝";
         }
+        if (pRecord.fromId < 0L) return "开国即位";
+        if (pRecord.restored) return "复辟";
+        if (pRecord.accessionKind == AccessionKinds.Provisional) return "摄政";
+        if (AccessionKinds.IsUsurpation(pRecord.accessionKind)) return "篡位";
         if (pRecord.degree == (int)KinDegree.Collateral) return "以旁支入继";
         if (!string.IsNullOrEmpty(pRecord.relation))
             return "以" + BirthOrdinal(pRecord.relation) + "继位";

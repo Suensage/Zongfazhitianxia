@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Chinese_Name.debug;
+using Chinese_Name.lineage;
 using ZongFaZhiExt.Core;
 
 namespace ZongFaZhiExt.States
@@ -102,7 +104,7 @@ namespace ZongFaZhiExt.States
         public const int CAP_FOOD = 150;
 
         // ── 后果 ──
-        public const double WAR_CHANCE = 0.25;
+        public const double WAR_CHANCE = 0.35;   // 2026-12-18：0.25→0.35（被掠国更常不甘受掠而宣战 → 边地更多战事）
 
         // ── 运行态 ──
         private static readonly Dictionary<long, RaidState> _raids = new Dictionary<long, RaidState>();
@@ -554,6 +556,7 @@ namespace ZongFaZhiExt.States
 
                 Actor leader = pRaiderCity.leader;
                 raid.leaderId = leader != null ? leader.getID() : -1L;
+                raid.raiderLeaderName = leader != null ? (leader.name ?? string.Empty) : string.Empty;
                 try
                 {
                     if (pRaiderCity.army != null && pRaiderCity.army.hasCaptain())
@@ -1067,9 +1070,10 @@ namespace ZongFaZhiExt.States
 
                 // ── 掠夺 ──
                 int nHomeless = 0, nLivestock = 0, nGold = 0, nFood = 0;
+                List<CapturedOffice> capturedNotables = null;
                 if (targetCity != null && raiderCity != null && k > 0.0)
                 {
-                    nHomeless = TakeHomeless(targetCity, raiderCity, k);
+                    nHomeless = TakeHomeless(targetCity, raiderCity, k, out capturedNotables);
                     int wantL = (int)Math.Floor(LivestockSystem.CountLivestockForCity(targetCity) * BASE_LIVESTOCK_RATIO * k);
                     if (wantL > CAP_LIVESTOCK) wantL = CAP_LIVESTOCK;
                     nLivestock = LivestockSystem.TransferLivestock(targetCity, raiderCity, wantL);
@@ -1123,9 +1127,21 @@ namespace ZongFaZhiExt.States
                 try
                 {
                     ZongFaZhiExt.Chronicle.Ext1Chronicle.RaidSacked(raiderK, targetK, raiderCity, targetCity,
-                        nGold, (int)Math.Round((double)pRaid.victimHousesDestroyed), nHomeless);
+                        nGold, (int)Math.Round((double)pRaid.victimHousesDestroyed), nHomeless,
+                        pRaid.leaderId, pRaid.raiderLeaderName);
                 }
                 catch { }
+
+                // 2026-12-19：被掠的职官两边本纪同载（视角不同、内容一致）。
+                if (capturedNotables != null && capturedNotables.Count > 0)
+                {
+                    try
+                    {
+                        NoteCapturedInAnnals(raiderK, targetK, raiderCity, targetCity,
+                            pRaid.raiderLeaderName, capturedNotables);
+                    }
+                    catch { }
+                }
 
                 Finished++;
 
@@ -1169,8 +1185,17 @@ namespace ZongFaZhiExt.States
 
         // ═══════════ 掠夺实施 ═══════════
 
-        private static int TakeHomeless(City pVictim, City pRaider, double pK)
+        /// <summary>2026-12-19：被掠走并失去原职者（供两边本纪记述）。</summary>
+        private sealed class CapturedOffice
         {
+            internal string name = string.Empty;
+            internal string lostTitle = string.Empty;
+            internal bool wasKing;
+        }
+
+        private static int TakeHomeless(City pVictim, City pRaider, double pK, out List<CapturedOffice> pCaptured)
+        {
+            pCaptured = null;
             int moved = 0;
             try
             {
@@ -1195,6 +1220,7 @@ namespace ZongFaZhiExt.States
                 }
 
                 List<WorldTile> spots = PickTiles(pRaider, picked.Count);
+                List<CapturedOffice> captured = new List<CapturedOffice>();
                 // 2026-12-16 晚：被掠事实（列传「遭际」）—— 记下原城/掠入城 与国名
                 string vicCity = pVictim.name ?? string.Empty;
                 long vicKid = -1L;
@@ -1213,6 +1239,12 @@ namespace ZongFaZhiExt.States
                         string an = string.Empty;
                         try { an = a.getName() ?? string.Empty; } catch { }
                         if (an.Length == 0) { try { an = a.name ?? string.Empty; } catch { } }
+                        // 2026-12-19：被掠前有职位（国王/太守/都尉）→ 失原职、成普通平民；与掠走同时落账。
+                        bool capturedKing = pVictim.kingdom != null && pVictim.kingdom.data != null && pVictim.kingdom.king == a;
+                        string lostTitle = string.Empty;
+                        try { lostTitle = AbductionOfficeService.StripOnAbduction(a, pVictim, pRaider); } catch { }
+                        if (lostTitle.Length > 0)
+                            captured.Add(new CapturedOffice { name = an, lostTitle = lostTitle, wasKing = capturedKing });
                         a.joinCity(pRaider);
                         if (spots.Count > 0) a.setCurrentTilePosition(spots[i % spots.Count]);
                         moved++;
@@ -1224,13 +1256,54 @@ namespace ZongFaZhiExt.States
                                     vicKid, vicKName, raidKid, raidKName, vicCity, raidCity);
                             }
                             catch { }
+                            if (!string.IsNullOrEmpty(lostTitle))
+                            {
+                                try { LineageLedger.RecordDisplacementLoss(aid, CurrentYear(), lostTitle); } catch { }
+                            }
                         }
                     }
                     catch { }
                 }
+                pCaptured = captured;
             }
             catch { }
             return moved;
+        }
+
+        /// <summary>
+        /// 2026-12-19：被掠职官的两边本纪句——
+        ///   掠入国（唐部落）：太守秦容贞掠焦部之上党镇，得焦部王吕崇黎，失王位。／得X，失上党镇太守之职。
+        ///   原国（焦部）非王官：唐部落太守秦容贞入寇上党镇，X被掠，失上党镇太守之职。
+        /// （被掠的国王本人那一任已有「为唐部落所掠，失王位。」，不再重复写原国句。）
+        /// </summary>
+        private static void NoteCapturedInAnnals(Kingdom raiderK, Kingdom victimK, City raiderCity, City targetCity,
+            string leaderName, List<CapturedOffice> captured)
+        {
+            if (raiderK == null || victimK == null || captured == null || captured.Count == 0) return;
+            int year = CurrentYear();
+            string rn = raiderK.name ?? string.Empty;
+            string vn = victimK.name ?? string.Empty;
+            string vc = targetCity != null ? (targetCity.name ?? string.Empty) : string.Empty;
+            string lead = (leaderName ?? string.Empty).Trim();
+            string raiderHead = rn + (lead.Length > 0 ? "太守" + lead : string.Empty);
+            string victimHead = lead.Length > 0 ? "太守" + lead : string.Empty;
+            for (int i = 0; i < captured.Count; i++)
+            {
+                CapturedOffice c = captured[i];
+                if (c == null || string.IsNullOrEmpty(c.name)) continue;
+                if (c.wasKing)
+                {
+                    LineageLedger.AddAnnalEventForKingdom(raiderK, year,
+                        raiderHead + "掠" + vn + "之" + vc + "，得" + vn + "王" + c.name + "，失王位。");
+                }
+                else
+                {
+                    LineageLedger.AddAnnalEventForKingdom(raiderK, year,
+                        raiderHead + "掠" + vn + "之" + vc + "，得" + c.name + "，失" + c.lostTitle + "。");
+                    LineageLedger.AddAnnalEventForKingdom(victimK, year,
+                        rn + victimHead + "入寇" + vc + "，" + c.name + "被掠，失" + c.lostTitle + "。");
+                }
+            }
         }
 
         private static int TakeGold(City pVictim, City pRaider, double pK)
@@ -1305,6 +1378,7 @@ namespace ZongFaZhiExt.States
         public long id;
         public long raiderKingdomId, raiderCityId, targetKingdomId, targetCityId;
         public long leaderId = -1L, raiderOfficerId = -1L;
+        public string raiderLeaderName = string.Empty;   // 2026-12-18：掠劫主事太守名（→ 列传事迹）
         public long victimLeaderId = -1L, victimOfficerId = -1L;
         public int startYear;
         public double startTime, endTime;

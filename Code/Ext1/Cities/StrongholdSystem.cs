@@ -83,7 +83,7 @@ namespace ZongFaZhiExt.Cities
         /// <summary>据点建立超过多少年后，每年尝试扩为城市。</summary>
         public const int UPGRADE_AGE_YEARS = 10;
         /// <summary>扩城需从国库拨的款（gold）。</summary>
-        public const int UPGRADE_GOLD_COST = 60;   // 2026-12-16：100→60（实测国库可拨常 60-90，100 一次都没成）
+        public const int UPGRADE_GOLD_COST = 40;   // 2026-12-16：100→60；2026-12-18 晚：60→40（穷国 国库可拨 0–5 + 余粮 53：60 永远差 1–7 → 154 年零扩张）；扩城粮抵 100%
         /// <summary>扣扩城款时每城保留的 gold（不抽穿）。</summary>
         public const int UPGRADE_GOLD_KEEP_PER_CITY = 5;
         /// <summary>扩城要求的最低存粮（= 满储备 60）。</summary>
@@ -484,9 +484,34 @@ namespace ZongFaZhiExt.Cities
                     }
                 }
 
+                // 2026-12-18 报错修：无主据点清理前先拆建筑（同 AbandonStronghold / 游牧弃城）。
+                //   原实现直接 cities.removeObject → 据点建筑 data 变 null 仍留在 zone 建筑集合 →
+                //   下一 tick SimObjectsZones.checkBuildings→ChunkObjectContainer.addBuilding 读 pBuilding.data → NRE。
+                int demolished = 0;
+                try
+                {
+                    List<TileZone> zones = pCity.zones;
+                    if (zones != null)
+                    {
+                        for (int zi = 0; zi < zones.Count; zi++)
+                        {
+                            TileZone z = zones[zi];
+                            if (z == null || z.tiles == null) continue;
+                            WorldTile[] tiles = z.tiles;
+                            for (int ti = 0; ti < tiles.Length; ti++)
+                            {
+                                WorldTile t = tiles[ti];
+                                if (t == null || !t.hasBuilding()) continue;
+                                try { t.building.startDestroyBuilding(); demolished++; } catch { }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
                 World.world.cities.removeObject(pCity);
                 OrphansCleaned++;
-                ExtLog.Info($"Stronghold: [{nm}] 无主据点清理（{pWhy}）→ 迁 {moved} 单位至 [{(dest != null ? dest.name : "?")}] 并移除");
+                ExtLog.Info($"Stronghold: [{nm}] 无主据点清理（{pWhy}）→ 迁 {moved} 单位至 [{(dest != null ? dest.name : "?")}] 并移除（拆建筑 {demolished}）");
             }
             catch (Exception e) { ExtLog.Warn("Stronghold.CleanOrphanStronghold: " + e.Message); }
         }
@@ -746,6 +771,8 @@ namespace ZongFaZhiExt.Cities
                         if (a == null || !a.isAlive()) continue;
                         try { if (a.asset != null && a.asset.is_boat) continue; } catch { }
                         if (!a.isWarrior()) continue;
+                        // 2026-12-22：旁路军/中央军（国家常备军）不被据点抽走当驻军（否则中央军会被从都城抽空、军志/從征也记不上）
+                        if (a.army != null && ZongFaZhiExt.Armies.AuxArmySystem.IsAux(a.army)) continue;
                         if (pKingdom.king != null && ReferenceEquals(a, pKingdom.king)) continue;
                         if (src.leader != null && ReferenceEquals(a, src.leader)) continue;
                         cands.Add(a);
@@ -1224,9 +1251,11 @@ namespace ZongFaZhiExt.Cities
                 int food = 0;
                 try { food = pCity.countFoodTotal(); } catch { }
 
-                // ④ 国库充足（可抽出的 gold；扩张要拨款）
+                // ④ 国库/粮食充足（可抽出的 gold + 最多 90% 用余粮抵；扩张要拨款。2026-12-18：粮抵）
                 int avail = 0;
                 try { avail = MoneyDiplomacySystem.GoldAvailable(pKingdom, UPGRADE_GOLD_KEEP_PER_CITY); } catch { }
+                int foodAvail = 0;
+                try { foodAvail = MoneyDiplomacySystem.FoodCreditForFull(pKingdom, UPGRADE_GOLD_COST); } catch { foodAvail = 0; }
 
                 bool firstTry = (age == UPGRADE_AGE_YEARS + 1);
                 if (freeArea < ownArea)
@@ -1241,20 +1270,45 @@ namespace ZongFaZhiExt.Cities
                         ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：存粮 {food} < {UPGRADE_FOOD_MIN}（空地 {freeArea} ≥ 据点 {ownArea}）");
                     return false;
                 }
-                if (avail < UPGRADE_GOLD_COST)
+                if (avail + foodAvail < UPGRADE_GOLD_COST)
                 {
                     if (firstTry)
-                        ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：国库可拨 {avail} < {UPGRADE_GOLD_COST} gold（空地 {freeArea} ≥ 据点 {ownArea}，存粮 {food}）");
+                        ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：国库可拨 {avail} + 粮抵最多 {foodAvail} < {UPGRADE_GOLD_COST} gold（空地 {freeArea} ≥ 据点 {ownArea}，存粮 {food}）");
                     return false;
                 }
 
-                // 拨款（从国库扣，每城留 5 gold）
+                // 2026-12-18：扩城拨款 = 粮最多抵 90%（foodAvail ≤ 54；1 粮=1 gold）+ 其余 gold（从国库/城金抽，每城留 5）
+                int foodUse = 0;
+                int goldNeed = UPGRADE_GOLD_COST;
                 int paid = 0;
-                try { paid = MoneyDiplomacySystem.TakeGold(pKingdom, UPGRADE_GOLD_COST, UPGRADE_GOLD_KEEP_PER_CITY); } catch { }
-                if (paid < UPGRADE_GOLD_COST)
+                try
+                {
+                    foodUse = Math.Min(foodAvail, UPGRADE_GOLD_COST);
+                    goldNeed = UPGRADE_GOLD_COST - foodUse;
+                    paid = MoneyDiplomacySystem.TakeGold(pKingdom, goldNeed, UPGRADE_GOLD_KEEP_PER_CITY);
+                }
+                catch { paid = 0; }
+                if (paid < goldNeed)
                 {
                     if (firstTry)
-                        ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：拨款失败（需 {UPGRADE_GOLD_COST}，只抽到 {paid}）");
+                        ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：拨款失败（需 {goldNeed} gold（粮抵 {foodUse}），只抽到 {paid}）");
+                    return false;
+                }
+                int foodTaken = 0;
+                try { foodTaken = MoneyDiplomacySystem.TakeGrain(pKingdom, foodUse); } catch { foodTaken = 0; }
+                int totalPaid = paid + foodTaken;
+                if (totalPaid < UPGRADE_GOLD_COST)
+                {
+                    // 粮没扣够（极端：余粮被同帧用掉）→ 用 gold 补
+                    int extra = 0;
+                    try { extra = MoneyDiplomacySystem.TakeGold(pKingdom, UPGRADE_GOLD_COST - totalPaid, UPGRADE_GOLD_KEEP_PER_CITY); } catch { }
+                    paid += extra;
+                    totalPaid += extra;
+                }
+                if (totalPaid < UPGRADE_GOLD_COST)
+                {
+                    if (firstTry)
+                        ExtLog.Info($"Stronghold: [{pCity.name}] 满 {UPGRADE_AGE_YEARS} 年，尝试扩城未成：拨款失败（需 {UPGRADE_GOLD_COST}，金 {paid} + 粮抵 {foodTaken} = {totalPaid}）");
                     return false;
                 }
 
@@ -1281,7 +1335,7 @@ namespace ZongFaZhiExt.Cities
                     }
                     UpgradedToCity++;
                     try { ZongFaZhiExt.Chronicle.Ext1Chronicle.StrongholdUpgraded(pKingdom, oldName, pCity, true, nk.name); } catch { }
-                    ExtLog.Info($"Stronghold: [{pCity.name}] 据点建立 {age} 年 → 升级为殖民地 [{nk.name}]（宗主 [{pKingdom.name}]；相连空地 {freeArea} ≥ 据点 {ownArea} 格；存粮 {food}/{UPGRADE_FOOD_MIN}；拨款 {paid} gold，国库余 {avail - paid}）");
+                    ExtLog.Info($"Stronghold: [{pCity.name}] 据点建立 {age} 年 → 升级为殖民地 [{nk.name}]（宗主 [{pKingdom.name}]；相连空地 {freeArea} ≥ 据点 {ownArea} 格；存粮 {food}/{UPGRADE_FOOD_MIN}；拨款 {paid} gold+粮抵 {foodTaken}； {paid} gold，国库余 {avail - paid}）");
                     return true;
                 }
 
@@ -1290,7 +1344,7 @@ namespace ZongFaZhiExt.Cities
                 UpgradedToCity++;
                 try { ZongFaZhiExt.Chronicle.Ext1Chronicle.StrongholdUpgraded(pKingdom, oldName, pCity, false, null); } catch { }
 
-                ExtLog.Info($"Stronghold: [{pCity.name}] 据点建立 {age} 年 → 扩展为城市（相连空地 {freeArea} ≥ 据点 {ownArea} 格；存粮 {food}/{UPGRADE_FOOD_MIN}；拨款 {paid} gold，国库余 {avail - paid}）");
+                ExtLog.Info($"Stronghold: [{pCity.name}] 据点建立 {age} 年 → 扩展为城市（相连空地 {freeArea} ≥ 据点 {ownArea} 格；存粮 {food}/{UPGRADE_FOOD_MIN}；拨款 {paid} gold + 粮抵 {foodTaken}，国库余 {Math.Max(0, avail - paid)}）");
                 return true;
             }
             catch { return false; }

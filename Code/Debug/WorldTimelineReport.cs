@@ -27,12 +27,53 @@ namespace Chinese_Name.debug
             {
                 if (record == null || record.kingdomId < 0) continue;
                 TimelineCountryInput country = ReadCountry(record, report.now, wars);
+                if (country == null) continue;
                 report.countries.Add(country);
                 Kingdom visual = ResolveKingdomVisual(country.kingdomId);
                 report.kingdoms[country.kingdomId] = visual;
                 report.colors[country.kingdomId] = ResolveCountryColor(country.kingdomId, visual);
             }
             return report;
+        }
+
+        /// <summary>2026-12-20：流寇的天下年表行 —— 只一段（自起事年至今）、无朝号/无改朝；点开可看《实录》。</summary>
+        private static TimelineCountryInput ReadBanditCountry(CountryRecord record, Kingdom pKingdom)
+        {
+            if (record == null || pKingdom == null || pKingdom.data == null) return null;
+            int since = 0;
+            try { pKingdom.data.get("ext1_bandit_since", out since, 0); } catch { }
+            int seq = 1;
+            try { pKingdom.data.get("ext1_bandit_seq", out seq, 1); } catch { }
+            int now = Date.getCurrentYear();
+            int start = since > 0 ? since : (record.firstSeenYear > 0 ? record.firstSeenYear : 1);
+            string name = pKingdom.name ?? string.Empty;
+            var country = new TimelineCountryInput
+            {
+                kingdomId = record.kingdomId,
+                currentName = name,
+                firstSeenYear = start,
+                earliestReignYear = start,
+                lastObservedYear = now,
+                alive = true,
+                peakCities = 0,
+                peakPopulation = 0,
+            };
+            country.dynasties.Add(new TimelineDynastyInput
+            {
+                polityIndex = 1,
+                openPosition = 1,
+                firstObservedYear = start,
+                lastObservedYear = now,
+                label = name,
+                founderName = string.Empty,
+                startYear = start,
+                startKnown = true,
+                endedKnown = false,
+                current = true,
+                reignCount = Math.Max(1, seq),
+            });
+            AddMarker(country, start, TimelineMarkerKind.Uprising, "流寇起事");
+            return country;
         }
 
         private static TimelineCountryInput ReadCountry(CountryRecord record, int now, Dictionary<long, WarRecord> wars)
@@ -69,9 +110,13 @@ namespace Chinese_Name.debug
                 country.peakCities = Math.Max(country.peakCities, record.endCities);
                 country.peakPopulation = Math.Max(country.peakPopulation, record.endPopulation);
             }
+            int validPolityCount = 0;
             for (int i = 0; i < polities.Count; i++)
             {
                 PolityView polity = polities[i];
+                // 2026-12-20：清掉流寇时代误记的「空名朝」（换一任算改朝 / 无名之国）→ 跳过
+                if (string.IsNullOrEmpty(polity.name) && string.IsNullOrEmpty(polity.realm) && string.IsNullOrEmpty(polity.firstName)) continue;
+                validPolityCount++;
                 RestorationAccession restoration = polity.restoration;
                 var dynasty = new TimelineDynastyInput { polityIndex = polity.index, openPosition = i + 1,
                     label = CountryIndexData.Name(polity), founderName = polity.founderName,
@@ -111,6 +156,7 @@ namespace Chinese_Name.debug
                     if (polity.endKind == CountryEndKind.Removed) AddMarker(country, polity.endedYear, TimelineMarkerKind.Ended, dynasty.label);
                 }
             }
+            if (validPolityCount > 0)
             foreach (CountryEvent item in LineageLedger.CountryEvents(record.kingdomId))
             {
                 if (item == null || item.year <= 0) continue;
@@ -122,7 +168,12 @@ namespace Chinese_Name.debug
                         (item.year == polities[0].foundedYear || item.year == record.restoration.year)) continue;
                     kind = TimelineMarkerKind.Founded;
                 }
-                else if (item.kind == CountryEventKind.DynastyChanged) kind = TimelineMarkerKind.DynastyChanged;
+                else if (item.kind == CountryEventKind.DynastyChanged)
+                {
+                    // 2026-12-20：流寇时代误记的「改朝」事件（无对应有效朝）→ 只在有多个有效朝时才画改朝
+                    if (validPolityCount <= 1) continue;
+                    kind = TimelineMarkerKind.DynastyChanged;
+                }
                 else if (item.kind == CountryEventKind.Usurped) kind = TimelineMarkerKind.Usurped;
                 else if (item.kind == CountryEventKind.CoupWithinDynasty) kind = TimelineMarkerKind.PalaceCoup;
                 else if (item.kind == CountryEventKind.Ended) kind = TimelineMarkerKind.Ended;
@@ -149,6 +200,15 @@ namespace Chinese_Name.debug
                     || currentWar.defenderIds.Contains(record.kingdomId);
                 int joined = participant != null ? participant.joinedYear : currentWar.startUnknown ? -1 : currentWar.startYear;
                 if (belongs && joined > 0) AddMarker(country, joined, TimelineMarkerKind.ImperialWar, currentWar.name);
+            }
+            // 2026-12-20：无名之国兜底 —— polity 空名时取 nameHistory 里最后一个非空名
+            if (string.IsNullOrEmpty(country.currentName) && record.nameHistory != null)
+            {
+                for (int i = record.nameHistory.Count - 1; i >= 0; i--)
+                {
+                    string nm = record.nameHistory[i];
+                    if (!string.IsNullOrEmpty(nm)) { country.currentName = nm; break; }
+                }
             }
             if (string.IsNullOrEmpty(country.currentName)) country.currentName = L("cn_country_unnamed", "无名之国");
             return country;

@@ -709,7 +709,7 @@ namespace Chinese_Name.ui
                 string name = string.IsNullOrEmpty(person.name)
                     ? L("cn_chronicle_biography_noname", "姓名失载")
                     : person.name.Trim();
-                string summary = ChronicleVolumes.BiographySummary(person);
+                string summary = ChronicleVolumes.BiographySummary(person, _kingdomId);
                 string line = summary.Length > 0 ? name + "　·　" + summary : name;
 
                 RectTransform row = RaisedRow(_column, ListWidth, shown % 2 == 1, delegate
@@ -735,9 +735,9 @@ namespace Chinese_Name.ui
             switch (_bioFilter)
             {
                 case BioFilter.Imperial:
-                    return pPerson.imperial || pPerson.kingTerms >= 2;
+                    return pPerson.imperial || pPerson.kingTerms >= 1;
                 case BioFilter.Governor:
-                    return pPerson.governorYears >= 20;
+                    return pPerson.governorYears > 0;   // 2026-12-19：原 >=20（当年长任满时才够）→ 有实职即列
                 case BioFilter.Chief:
                     return pPerson.chiefs != null && pPerson.chiefs.Count > 0;
                 case BioFilter.Generalship:

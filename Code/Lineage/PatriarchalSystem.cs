@@ -613,6 +613,9 @@ namespace Chinese_Name.lineage
                 if (kingdom == null || kingdom.data == null) continue;
                 if (kingdom.isRekt()) continue;
 
+                // 2026-12-20 流寇政权：特殊国家 —— 不走 5.5 空悬 / 5.6 无地之国注销（流寇可以长期无城）
+                if (ZongFaZhiExt.States.StateKindSystem.IsBandit(kingdom)) continue;
+
                 if (kingdom.countCities() == 0)
                 {
                     landless.Add(kingdom);
@@ -667,6 +670,8 @@ namespace Chinese_Name.lineage
                 {
                     if (kingdom == null || kingdom.data == null || kingdom.isRekt()) continue;
                     if (kingdom.countCities() != 0) continue;
+                    // 2026-12-20：无地之国若有残部 ≥4 人 → 转为流寇（不注销）；否则照旧 5.6 注销
+                    if (ZongFaZhiExt.States.BanditSystem.TryConvertRemnant(kingdom, year)) continue;
                     SweepLandlessKingdom(kingdom, year);
                 }
                 catch (Exception e)
@@ -1002,6 +1007,8 @@ namespace Chinese_Name.lineage
         public static bool AllowSetKing(Kingdom pKingdom, Actor pActor, bool pFromLoad)
         {
             if (pKingdom == null || pKingdom.data == null) return true;
+            // 2026-12-20 流寇：强者继承（不依宗法/性别礼法），setKing 闸门放行
+            try { if (ZongFaZhiExt.States.StateKindSystem.IsBandit(pKingdom)) return true; } catch { }
             if (pActor == null || pActor.data == null) return true;
             if (pFromLoad) return true;
             if (SuccessionEffects.InTransaction(pKingdom, pActor)) return true;

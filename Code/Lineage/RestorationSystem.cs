@@ -315,10 +315,13 @@ namespace Chinese_Name.lineage
                 if (claim.status == RestorationStatus.Claimed && claim.warId >= 0L &&
                     TryGetWar(claim.warId, out war))
                     Settle(country, war, war.ParticipantOf(country.kingdomId));
-                if (live != null && !PolityStateStore.Read(live).IsProvisional)
+                // 2026-12-21：流寇不能复国（转成正常国家后 IsBandit=false 才走复国/复辟）
+                bool liveBandit = false;
+                try { liveBandit = live != null && ZongFaZhiExt.States.StateKindSystem.IsBandit(live); } catch { }
+                if (live != null && !liveBandit && !PolityStateStore.Read(live).IsProvisional)
                     LineageLedger.ReconcileRestorationRuler(live, Date.getCurrentYear(),
                         accept => RealmNamer.GenerateName(live, accept));
-                if (claim.status == RestorationStatus.Confirmed)
+                if (claim.status == RestorationStatus.Confirmed && !liveBandit)
                     ApplyConfirmed(live, country);
             }
         }

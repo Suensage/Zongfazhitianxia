@@ -219,6 +219,18 @@ internal static partial class LineageLedger
         TouchArmyHistory();
     }
 
+    /// <summary>2026-12-22：改名同步（中央军/招安军的军号在建档后才设）。</summary>
+    internal static bool RenameArmyHistory(long pArmyId, string pName)
+    {
+        if (pArmyId < 0 || string.IsNullOrEmpty(pName)) return false;
+        ArmyRecord record;
+        if (!ArmyHistories.TryGetValue(pArmyId, out record) || record == null) return false;
+        if (record.armyName == pName) return false;
+        record.armyName = pName;
+        TouchArmyHistory();
+        return true;
+    }
+
     internal static bool ObserveArmy(ArmyIdentity identity)
     {
         if (identity.ArmyId < 0 || identity.ObservedYear < 0) return false;

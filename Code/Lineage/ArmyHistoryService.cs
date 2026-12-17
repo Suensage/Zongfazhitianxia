@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Chinese_Name.debug;
 using Chinese_Name.utils;
+using ZongFaZhiExt.Chronicle;
 
 namespace Chinese_Name.lineage;
 
@@ -15,6 +16,17 @@ internal static class ArmyHistoryService
         LineageLedger.ObserveArmy(Identity(army, year, true));
     }
 
+    /// <summary>2026-12-22：军队建旁路/改名后，把账本里的军名同步成新军号（建旁路时记录先按自动名建了档）。</summary>
+    internal static void ObserveRenamed(Army army)
+    {
+        try
+        {
+            if (army == null || army.data == null) return;
+            LineageLedger.RenameArmyHistory(army.getID(), army.data.name ?? string.Empty);
+        }
+        catch { }
+    }
+
     internal static void ObserveActorArmyChanged(Actor actor, long previousArmyId, Army currentArmy)
     {
         if (!LineageLedger.WorldReady || LineageLedger.ReadOnly || actor == null || actor.data == null) return;
@@ -26,6 +38,54 @@ internal static class ArmyHistoryService
                 actor.isAlive() ? ArmyDepartureKind.Rotation : ArmyDepartureKind.Death);
         if (currentArmyId >= 0)
             LineageLedger.ObserveArmyJoin(Identity(currentArmy, year, false), actor.data.id, year);
+        try { NoteArmyDeed(actor, previousArmyId, currentArmyId); } catch { }   // 2026-12-22 列传：参军 / 调隶 / 解甲
+    }
+
+    private static string ArmyNameOf(long pId)
+    {
+        try
+        {
+            if (pId < 0 || World.world == null || World.world.armies == null) return string.Empty;
+            Army a = World.world.armies.get(pId);
+            return a != null && a.data != null ? (a.name ?? string.Empty) : string.Empty;
+        }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>2026-12-22：军籍变动写列传事迹 —— 从军（入「军」）/ 调隶（自「旧」调隶「新」）/ 解甲（活着离开军队）。</summary>
+    private static void NoteArmyDeed(Actor actor, long previousArmyId, long currentArmyId)
+    {
+        try
+        {
+            if (actor == null || actor.data == null || !actor.isAlive()) return;
+            string an = actor.name ?? string.Empty;
+            Kingdom kd = null; try { kd = actor.kingdom; } catch { }
+            City city = null; try { city = actor.city; } catch { }
+            if (currentArmyId >= 0 && previousArmyId < 0)
+            {
+                string nm = ArmyNameOf(currentArmyId);
+                if (string.IsNullOrEmpty(nm)) return;
+                // 招安入军：由 ExecuteAmnesty 的「受招安，编为「军号」」事迹代表，不重复写「从军」
+                // 只对「本年是招安入军」的那批人省掉从军（他们已有受招安条）；招安军后来年检补员入军的仍写从军，否则只见年年解甲、不见从军。
+                try { Army ca = World.world.armies.get(currentArmyId); if (ca != null && ZongFaZhiExt.Armies.AuxArmySystem.KindOf(ca) == "招安" && LineageLedger.HasDeedThisYear(actor.data.id, "amnesty")) return; } catch { }
+                Ext1Chronicle.RecordDeed(actor.data.id, an, kd, city, "army", "从军，入「" + nm + "」");
+            }
+            else if (currentArmyId >= 0 && previousArmyId >= 0)
+            {
+                string nn = ArmyNameOf(currentArmyId);
+                string on = ArmyNameOf(previousArmyId);
+                if (string.IsNullOrEmpty(nn)) return;
+                string txt = string.IsNullOrEmpty(on) ? "调隶「" + nn + "」" : "自「" + on + "」调隶「" + nn + "」";
+                Ext1Chronicle.RecordDeed(actor.data.id, an, kd, city, "army", txt);
+            }
+            else if (currentArmyId < 0 && previousArmyId >= 0)
+            {
+                string on = ArmyNameOf(previousArmyId);
+                string txt = string.IsNullOrEmpty(on) ? "解甲离军" : "解甲离军（原「" + on + "」）";
+                Ext1Chronicle.RecordDeed(actor.data.id, an, kd, city, "army", txt);
+            }
+        }
+        catch { }
     }
 
     /// <summary>由 KingDeathPatch 的确认死亡后置调用；只接收 die 前冻结的稳定 ID。</summary>

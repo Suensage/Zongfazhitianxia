@@ -349,6 +349,8 @@ public static class ChronicleText
 
     public static string DepartureSentence(string who, long actorId, int year, bool deposed, string endKind)
     {
+        // 2026-12-19：被掠失位——不是被废、不是退位。
+        if (endKind == Chinese_Name.debug.ReignEndKind.Captured) return who + "被掠，失王位。";
         return deposed ? who + "被废，去位。" : AbdicationSentence(who, AbdicationSeed(actorId, year, endKind));
     }
 

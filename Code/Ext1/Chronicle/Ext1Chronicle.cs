@@ -35,10 +35,13 @@ namespace ZongFaZhiExt.Chronicle
         private static MethodInfo _miRegister;      // ChronicleEvents.Register(Kingdom, int, string, string)
         private static MethodInfo _miRecordCountryEvent;   // LineageLedger.RecordCountryEvent（15 参）→ 全史/简报
         private static MethodInfo _miRecordDisplacement;   // LineageLedger.RecordDisplacement（8 参）→ 列传「遭际」
+        private static MethodInfo _miRecordDeed;           // LineageLedger.RecordDeed（7 参）→ 列传「事迹」
 
         // 诊断
         public static int Recorded;
         public static int FullRecorded;
+        public static int DeedsRecorded;
+        private static int _deedLogs;
         private static readonly Dictionary<long, int> _lastRaidChronYear = new Dictionary<long, int>();
 
         // ═══════════ 初始化 ═══════════
@@ -103,6 +106,12 @@ namespace ZongFaZhiExt.Chronicle
                         ExtLog.Warn("Ext1Chronicle: 未找到 LineageLedger.RecordDisplacement（被掠→列传不记）");
                     else
                         ExtLog.Info("Ext1Chronicle: 已接被掠事实（LineageLedger.RecordDisplacement → 列传）");
+
+                    _miRecordDeed = ZfzBridge.FindMethod(tLedger, "RecordDeed", 7);
+                    if (_miRecordDeed == null)
+                        ExtLog.Warn("Ext1Chronicle: 未找到 LineageLedger.RecordDeed（列传事迹不记）");
+                    else
+                        ExtLog.Info("Ext1Chronicle: 已接人物事迹（LineageLedger.RecordDeed → 列传「事迹」）");
                 }
             }
             catch (Exception e)
@@ -148,6 +157,68 @@ namespace ZongFaZhiExt.Chronicle
         /// <summary>已停用：不再用屏幕飞字，事件只写本纪/国史。</summary>
         [Obsolete("飞字已停用，事件只写本纪")]
         public static void ShowTip(string pText) { }
+
+        // ═══════════ 2026-12-18 官僚：任免·迁谪（国史 + 列传）═══════════
+        //   列传文本 = 谓语部分（DeedLine 会自动加「人名」前缀 + 「。」）。
+
+        /// <summary>任官：2026-12-18 起不再写列传（治绩段 LordshipRecord 已有「为X城太守」，再写「任X城太守」即重复）。保留空方法以兼容旧调用。</summary>
+        public static void OfficeAppoint(Kingdom pKingdom, City pCity, long pActorId, string pActorName, bool pDirect)
+        {
+        }
+
+        /// <summary>迁：考课甲等，自他城迁任。</summary>
+        public static void OfficePromote(Kingdom pKingdom, City pTo, long pActorId, string pName, string pFromCity)
+        {
+            if (pTo == null) return;
+            Log(pKingdom, "office", $"{pName}以考课甲等，自{pFromCity}迁任{pTo.name}太守。");
+            RecordDeed(pActorId, pName, pKingdom, pTo, "office", $"以考课甲等，自{pFromCity}迁任{pTo.name}");
+        }
+
+        /// <summary>贬：考课丁等，左迁。</summary>
+        public static void OfficeDemote(Kingdom pKingdom, City pTo, long pActorId, string pName, string pFromCity)
+        {
+            if (pTo == null) return;
+            Log(pKingdom, "office", $"{pName}考课居下，自{pFromCity}左迁{pTo.name}太守。");
+            RecordDeed(pActorId, pName, pKingdom, pTo, "office", $"考课居下，自{pFromCity}左迁{pTo.name}");
+        }
+
+        /// <summary>罢：连二丁罢免。</summary>
+        public static void OfficeDismiss(Kingdom pKingdom, City pCity, long pActorId, string pName, string pReason)
+        {
+            if (pCity == null) return;
+            Log(pKingdom, "office", $"{pName}为{pCity.name}太守，{pReason}，罢。");
+            RecordDeed(pActorId, pName, pKingdom, pCity, "office", $"{pReason}，罢");
+        }
+
+        /// <summary>满任：九年任满离任。</summary>
+        public static void OfficeTermEnd(Kingdom pKingdom, City pCity, long pActorId, string pName)
+        {
+            if (pCity == null) return;
+            Log(pKingdom, "office", $"{pName}为{pCity.name}太守九年，任满离任。");
+            RecordDeed(pActorId, pName, pKingdom, pCity, "office", $"守{pCity.name}九年，任满离任");
+        }
+
+        /// <summary>改土归流：藩属/羁縻升直属，改派流官（旧土官/新流官 各记一条列传）。</summary>
+        public static void OfficeConvert(Kingdom pKingdom, City pCity, bool pChanged,
+            long pOldId, string pOldName, long pNewId, string pNewName)
+        {
+            if (pCity == null) return;
+            Log(pKingdom, "office", pChanged
+                ? $"{pCity.name}归化既久，改土归流，以{pNewName}为太守，代土官{pOldName}。"
+                : $"{pCity.name}归化既久，改土归流，土官{pOldName}留任。");
+            RecordDeed(pOldId, pOldName, pKingdom, pCity, "office", pChanged
+                ? "改土归流，卸土官任"
+                : "改土归流，留任太守");
+            if (pChanged) RecordDeed(pNewId, pNewName, pKingdom, pCity, "office", $"以改土归流，任{pCity.name}流官");
+        }
+
+        /// <summary>削流为土：直属降藩属/羁縻，改用土官。</summary>
+        public static void OfficeDowngrade(Kingdom pKingdom, City pCity, long pActorId, string pName)
+        {
+            if (pCity == null) return;
+            Log(pKingdom, "office", $"{pCity.name}由直属降为藩属，复以本地{pName}为土官。");
+            RecordDeed(pActorId, pName, pKingdom, pCity, "office", "削流为土，仍为土官");
+        }
 
         // ═══════════ 城市档位事件 ═══════════
 
@@ -334,7 +405,7 @@ namespace ZongFaZhiExt.Chronicle
         // ═══════════ 殖民地（2026-12-15）═══════════
 
         /// <summary>置殖民地：宗主国本纪 + 全史/简报（主体=殖民地）。</summary>
-        public static void ColonyFounded(Kingdom pSuzerain, Kingdom pColony, City pCity, bool pFromConquest, string pFounder)
+        public static void ColonyFounded(Kingdom pSuzerain, Kingdom pColony, City pCity, bool pFromConquest, string pFounder, long pFounderId = -1L)
         {
             try
             {
@@ -347,6 +418,11 @@ namespace ZongFaZhiExt.Chronicle
                 Log(pSuzerain, "territory", $"以{cname}为殖民地{f}。");
                 RecordCountry(pColony, "ColonyFounded",
                     $"{suz}以{cname}为殖民地{f}，号曰{col}。", pSuzerain, pCity);
+                if (pFounderId >= 0 && !string.IsNullOrEmpty(pFounder))
+                {
+                    string colShort = col.EndsWith("殖民地") ? col.Substring(0, col.Length - 3) : col;
+                    RecordDeed(pFounderId, pFounder, pColony, pCity, "colony", $"受命守{cname}，为{colShort}殖民地");
+                }
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.ColonyFounded: " + e.Message); }
         }
@@ -412,8 +488,23 @@ namespace ZongFaZhiExt.Chronicle
                 try { cn = pCity.name ?? ""; } catch { }
                 if (string.IsNullOrEmpty(cn)) return;
 
-                Log(pKingdom, "territory", $"于{cn}筑据点。");
-                RecordCountry(pKingdom, "StrongholdFounded", $"{pKingdom.name}于{cn}筑据点。", null, pCity);
+                long pid; string pname;
+                Actor a = PersonOf(pCity, pKingdom, out pid, out pname);
+                string who = string.IsNullOrEmpty(pname) ? "" : ((LeaderOf(pCity) != null ? "太守" : "王") + pname);
+                // 据点命名后城名已带「据点」后缀（「雍城据点」）→ 记「于雍城筑据点」，避免「于雍城据点筑据点」
+                string cnBase = cn.EndsWith("据点") ? cn.Substring(0, cn.Length - 2) : cn;
+
+                if (who.Length > 0)
+                {
+                    Log(pKingdom, "territory", $"命{who}于{cnBase}筑据点。");
+                    RecordCountry(pKingdom, "StrongholdFounded", $"{pKingdom.name}命{who}于{cnBase}筑据点。", null, pCity);
+                }
+                else
+                {
+                    Log(pKingdom, "territory", $"于{cnBase}筑据点。");
+                    RecordCountry(pKingdom, "StrongholdFounded", $"{pKingdom.name}于{cnBase}筑据点。", null, pCity);
+                }
+                if (a != null) RecordDeed(pid, pname, pKingdom, pCity, "stronghold", $"于{cnBase}筑据点，守之");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.StrongholdFounded: " + e.Message); }
         }
@@ -428,6 +519,9 @@ namespace ZongFaZhiExt.Chronicle
 
                 Log(pKingdom, "territory", $"{cn}粮尽，军民撤归，遂弃之。");
                 RecordCountry(pKingdom, "StrongholdAbandoned", $"{pKingdom.name}弃据点{cn}（{why}）。", null, pCity);
+                long pid; string pname;
+                if (pCity != null && PersonOf(pCity, pKingdom, out pid, out pname) != null)
+                    RecordDeed(pid, pname, pKingdom, pCity, "stronghold", $"守{cn}粮尽，弃之");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.StrongholdAbandoned: " + e.Message); }
         }
@@ -463,8 +557,18 @@ namespace ZongFaZhiExt.Chronicle
             try
             {
                 if (pKingdom == null) return;
-                Log(pKingdom, "law", $"{pKingdom.name}立国，为商业城邦。");
-                RecordCountry(pKingdom, "Note", $"{pKingdom.name}立国，为商业城邦。");
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                {
+                    Log(pKingdom, "law", $"王{pname}立国，为商业城邦。");
+                    RecordCountry(pKingdom, "Note", $"{pKingdom.name}立国，为商业城邦（王{pname}）。");
+                    RecordDeed(pid, pname, pKingdom, null, "commercial", "立国为商业城邦");
+                }
+                else
+                {
+                    Log(pKingdom, "law", $"{pKingdom.name}立国，为商业城邦。");
+                    RecordCountry(pKingdom, "Note", $"{pKingdom.name}立国，为商业城邦。");
+                }
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.CommercialFounded: " + e.Message); }
         }
@@ -475,17 +579,38 @@ namespace ZongFaZhiExt.Chronicle
             {
                 if (pKingdom == null) return;
                 string cn = string.IsNullOrEmpty(pCityName) ? "新城" : pCityName;
-                Log(pKingdom, "law", $"{cn}商旅辐辏，遂为商业之城。");
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                {
+                    Log(pKingdom, "law", $"王{pname}于{cn}置商业之城，商旅辐辏。");
+                    RecordDeed(pid, pname, pKingdom, null, "commercial", $"于{cn}置商业之城");
+                }
+                else Log(pKingdom, "law", $"{cn}商旅辐辏，遂为商业之城。");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.CommercialCityFounded: " + e.Message); }
         }
 
-        public static void NomadAbandon(Kingdom pKingdom, string pVictim, string pTarget, int pMoved)
+        public static void NomadAbandon(Kingdom pKingdom, string pVictim, string pTarget, int pMoved,
+                                        long pLeaderId = -1L, string pLeaderName = null)
         {
             try
             {
                 if (pKingdom == null) return;
-                Log(pKingdom, "territory", $"游牧弃{pVictim}城，徙{pMoved}人于{pTarget}。");
+                long lid = pLeaderId;
+                string lname = pLeaderName ?? string.Empty;
+                if (lid < 0 || string.IsNullOrEmpty(lname))
+                {
+                    Actor k = KingOf(pKingdom);
+                    if (k != null) { lid = k.getID(); lname = k.name ?? string.Empty; }
+                }
+                bool has = lid >= 0 && !string.IsNullOrEmpty(lname);
+                if (has)
+                {
+                    Log(pKingdom, "territory", $"{lname}率众弃{pVictim}城，徙{pMoved}人于{pTarget}。");
+                    RecordDeed(lid, lname, pKingdom, null, "nomad", $"弃{pVictim}城，徙{pMoved}人于{pTarget}");
+                }
+                else
+                    Log(pKingdom, "territory", $"游牧弃{pVictim}城，徙{pMoved}人于{pTarget}。");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.NomadAbandon: " + e.Message); }
         }
@@ -524,7 +649,8 @@ namespace ZongFaZhiExt.Chronicle
         // ═══════════ 劫掠（2026-12-15）═══════════
 
         public static void RaidSacked(Kingdom pRaider, Kingdom pVictim, City pRaiderCity, City pVictimCity,
-                                      int pGold, int pHouses, int pPeople)
+                                      int pGold, int pHouses, int pPeople,
+                                      long pLeaderId = -1L, string pLeaderName = null)
         {
             try
             {
@@ -545,10 +671,33 @@ namespace ZongFaZhiExt.Chronicle
                 string rn = pRaider.name;
                 string vn = pVictim.name;
 
-                Log(pRaider, "war", $"入寇{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}。");
-                RecordCountry(pRaider, "RaidSacked",
-                    $"{rn}入寇{vn}之{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}、掠人{CnNum(pPeople)}。",
-                    pVictim, pVictimCity);
+                // 主事者：太守（RaidSystem 传 pRaid.leaderId / 名）；缺则临场取太守
+                long lid = pLeaderId;
+                string lname = pLeaderName ?? string.Empty;
+                if (lid < 0)
+                {
+                    Actor ld = LeaderOf(pRaiderCity);
+                    if (ld != null) { lid = ld.getID(); lname = ld.name ?? string.Empty; }
+                }
+                bool hasLead = lid >= 0 && !string.IsNullOrEmpty(lname);
+                string leadT = hasLead ? "太守" + lname : "";
+
+                if (hasLead)
+                {
+                    Log(pRaider, "war", $"{leadT}入寇{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}。");
+                    RecordCountry(pRaider, "RaidSacked",
+                        $"{rn}{leadT}入寇{vn}之{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}、掠人{CnNum(pPeople)}。",
+                        pVictim, pVictimCity);
+                    RecordDeed(lid, lname, pRaider, pRaiderCity, "raid",
+                        $"率众入寇{vn}之{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}、掠人{CnNum(pPeople)}");
+                }
+                else
+                {
+                    Log(pRaider, "war", $"入寇{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}。");
+                    RecordCountry(pRaider, "RaidSacked",
+                        $"{rn}入寇{vn}之{vc}，掠财富{CnNum(pGold)}、毁屋{CnNum(pHouses)}、掠人{CnNum(pPeople)}。",
+                        pVictim, pVictimCity);
+                }
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.RaidSacked: " + e.Message); }
         }
@@ -566,11 +715,17 @@ namespace ZongFaZhiExt.Chronicle
                 {
                     string col = pColonyName == null ? string.Empty : pColonyName.Trim();
                     Log(pKingdom, "territory", col.Length > 0 ? $"{old}筑城十载，改置殖民地，号曰{col}。" : $"{old}筑城十载，改置殖民地。");
+                    long pid0; string pname0;
+                    if (PersonOf(pCity, pKingdom, out pid0, out pname0) != null)
+                        RecordDeed(pid0, pname0, pKingdom, pCity, "stronghold", $"筑{old}十载，改置殖民地");
                     return;
                 }
                 string text = $"{old}筑城十载，扩为县邑。";
                 Log(pKingdom, "territory", text);
                 RecordCountry(pKingdom, "StrongholdUpgraded", text, null, pCity);
+                long pid; string pname;
+                if (PersonOf(pCity, pKingdom, out pid, out pname) != null)
+                    RecordDeed(pid, pname, pKingdom, pCity, "stronghold", $"守{old}十载，扩为县邑");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.StrongholdUpgraded: " + e.Message); }
         }
@@ -617,7 +772,14 @@ namespace ZongFaZhiExt.Chronicle
             try
             {
                 if (pKingdom == null || pCount <= 0) return;
-                Log(pKingdom, "territory", $"{pKingdom.name}建国，始牧{SpeciesName(pSpecies)}{CnNum(pCount)}头。");
+                string sp = SpeciesName(pSpecies);
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                {
+                    Log(pKingdom, "territory", $"王{pname}立国，始牧{sp}{CnNum(pCount)}头。");
+                    RecordDeed(pid, pname, pKingdom, null, "nomad", $"立国始牧{sp}{CnNum(pCount)}头");
+                }
+                else Log(pKingdom, "territory", $"{pKingdom.name}建国，始牧{sp}{CnNum(pCount)}头。");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.NomadHerdFounded: " + e.Message); }
         }
@@ -648,6 +810,9 @@ namespace ZongFaZhiExt.Chronicle
                     ? $"自{from}徙{CnNum(pCount)}人于{to}。"
                     : $"徙{CnNum(pCount)}人于{to}。";
                 Log(pKingdom, "people", text);
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                    RecordDeed(pid, pname, pKingdom, null, "people", from.Length > 0 ? $"徙{CnNum(pCount)}人自{from}于{to}" : $"徙{CnNum(pCount)}人于{to}");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.Migration: " + e.Message); }
         }
@@ -659,8 +824,40 @@ namespace ZongFaZhiExt.Chronicle
             {
                 if (pKingdom == null || pAmount < 50) return;
                 Log(pKingdom, "disaster", $"{pFromCity}调粟{CnNum(pAmount)}于{pToCity}以赈乏。");
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                    RecordDeed(pid, pname, pKingdom, null, "disaster", $"调粟{CnNum(pAmount)}自{pFromCity}于{pToCity}以赈乏");
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.ReliefGrain: " + e.Message); }
+        }
+
+        /// <summary>官道贯通（2026-12-17；2026-12-18 补人物）：同国两城修成官道 → 本纪/实录 + 全史 RoadBuilt + 督修者（太守/王）列传「事迹」。</summary>
+        public static void RoadBuilt(Kingdom pKingdom, City pFromCity, City pToCity)
+        {
+            try
+            {
+                if (pKingdom == null || pFromCity == null || pToCity == null) return;
+                string from = pFromCity.name ?? "?";
+                string to = pToCity.name ?? "?";
+                if (from.Length == 0 || to.Length == 0 || from == to) return;
+
+                long pid; string pname;
+                Actor a = PersonOf(pFromCity, pKingdom, out pid, out pname);
+                string who = string.IsNullOrEmpty(pname) ? "" : ((LeaderOf(pFromCity) != null ? "太守" : "王") + pname);
+
+                if (who.Length > 0)
+                {
+                    Log(pKingdom, "territory", $"遣{who}自{from}开道至{to}，以通商旅。");
+                    RecordCountry(pKingdom, "RoadBuilt", $"{pKingdom.name}遣{who}自{from}开道至{to}，以通商旅。", null, pToCity);
+                    if (a != null) RecordDeed(pid, pname, pKingdom, pFromCity, "road", $"督修自{from}至{to}官道，以通商旅");
+                }
+                else
+                {
+                    Log(pKingdom, "territory", $"自{from}开道至{to}，以通商旅。");
+                    RecordCountry(pKingdom, "RoadBuilt", $"{pKingdom.name}自{from}开道至{to}，以通商旅。", null, pToCity);
+                }
+            }
+            catch (Exception e) { ExtLog.Debug("Ext1Chronicle.RoadBuilt: " + e.Message); }
         }
 
         /// <summary>被掠事实（劫掠掠走的无家可归者 → 本体 LineageLedger.RecordDisplacement → 列传「遭际」段）。</summary>
@@ -681,6 +878,109 @@ namespace ZongFaZhiExt.Chronicle
                 });
             }
             catch (Exception e) { ExtLog.Debug("Ext1Chronicle.NoteDisplaced: " + e.Message); }
+        }
+
+        // ═══════════ 人物事迹 / 引种 / 逃兵（2026-12-18）═══════════
+
+        internal static void RecordDeed(long pActorId, string pActorName, Kingdom pKingdom, City pCity, string pKind, string pText)
+        {
+            try
+            {
+                if (pActorId < 0L || string.IsNullOrEmpty(pText)) return;
+                EnsureReady();
+                if (_miRecordDeed == null) return;
+                long kid = pKingdom != null ? pKingdom.getID() : -1L;
+                string kn = pKingdom != null ? (pKingdom.name ?? string.Empty) : string.Empty;
+                string cn = pCity != null ? (pCity.name ?? string.Empty) : string.Empty;
+                _miRecordDeed.Invoke(null, new object[] { pActorId, pActorName ?? string.Empty, kid, kn, cn, pKind ?? string.Empty, pText });
+                DeedsRecorded++;
+                if (_deedLogs < 60)
+                {
+                    _deedLogs++;
+                    ExtLog.Info($"Ext1Chronicle: 事迹 [{pActorName}] {pText} → 列传");
+                }
+            }
+            catch (Exception e) { ExtLog.Debug("Ext1Chronicle.RecordDeed: " + e.Message); }
+        }
+
+        private static Actor LeaderOf(City pCity)
+        {
+            try { if (pCity != null && pCity.leader != null && pCity.leader.data != null) return pCity.leader; } catch { }
+            return null;
+        }
+
+        private static Actor KingOf(Kingdom pKingdom)
+        {
+            try { if (pKingdom != null && pKingdom.king != null && pKingdom.king.data != null) return pKingdom.king; } catch { }
+            return null;
+        }
+
+        /// <summary>某城主事者：优先太守，无则国王。</summary>
+        private static Actor PersonOf(City pCity, Kingdom pKingdom, out long pId, out string pName)
+        {
+            Actor a = LeaderOf(pCity);
+            if (a == null) a = KingOf(pKingdom);
+            if (a != null)
+            {
+                pId = a.getID();
+                pName = a.name ?? string.Empty;
+                return a;
+            }
+            pId = -1L; pName = string.Empty; return null;
+        }
+
+        private static Actor PersonOf(Kingdom pKingdom, out long pId, out string pName)
+        {
+            Actor a = KingOf(pKingdom);
+            if (a != null)
+            {
+                pId = a.getID();
+                pName = a.name ?? string.Empty;
+                return a;
+            }
+            pId = -1L; pName = string.Empty; return null;
+        }
+
+        /// <summary>引种（2026-12-18）：经济田首次种下新作物 → 本纪/实录 + 全史 CropIntroduced + 太守/王 列传「事迹」。</summary>
+        public static void CropIntroduced(Kingdom pKingdom, City pCity, string pCropId, string pCropName)
+        {
+            try
+            {
+                if (pKingdom == null || pCity == null) return;
+                string cn = pCity.name ?? "?";
+                string crop = string.IsNullOrEmpty(pCropName) ? (string.IsNullOrEmpty(pCropId) ? "新作物" : pCropId) : pCropName;
+                long pid; string pname;
+                Actor a = PersonOf(pCity, pKingdom, out pid, out pname);
+                bool isLeader = LeaderOf(pCity) != null;
+                string who = string.IsNullOrEmpty(pname) ? "" : ((isLeader ? "太守" : "王") + pname);
+
+                if (who.Length > 0)
+                {
+                    Log(pKingdom, "territory", $"{who}于{cn}引种{crop}。");
+                    RecordCountry(pKingdom, "CropIntroduced", $"{pKingdom.name}{who}于{cn}引种{crop}。", null, pCity);
+                }
+                else
+                {
+                    Log(pKingdom, "territory", $"{cn}引种{crop}。");
+                    RecordCountry(pKingdom, "CropIntroduced", $"{pKingdom.name}于{cn}引种{crop}。", null, pCity);
+                }
+                if (a != null) RecordDeed(pid, pname, pKingdom, pCity, "crop", $"于{cn}引种{crop}");
+            }
+            catch (Exception e) { ExtLog.Debug("Ext1Chronicle.CropIntroduced: " + e.Message); }
+        }
+
+        /// <summary>军费不继、兵逃（2026-12-18）：本纪 war + 王 列传「事迹」。</summary>
+        public static void WarDefect(Kingdom pKingdom, int pDefected)
+        {
+            try
+            {
+                if (pKingdom == null || pDefected <= 0) return;
+                Log(pKingdom, "war", $"军费不继，兵逃{CnNum(pDefected)}人。");
+                long pid; string pname;
+                if (PersonOf(pKingdom, out pid, out pname) != null)
+                    RecordDeed(pid, pname, pKingdom, null, "war", $"军费不继，战士逃散{CnNum(pDefected)}人");
+            }
+            catch (Exception e) { ExtLog.Debug("Ext1Chronicle.WarDefect: " + e.Message); }
         }
 
         // ═══════════ 数字（1–999 中文）═══════════
@@ -704,6 +1004,8 @@ namespace ZongFaZhiExt.Chronicle
         {
             Recorded = 0;
             FullRecorded = 0;
+            DeedsRecorded = 0;
+            _deedLogs = 0;
             _lastRaidChronYear.Clear();
         }
     }

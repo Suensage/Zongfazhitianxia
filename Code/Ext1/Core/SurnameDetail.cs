@@ -16,6 +16,7 @@ namespace ZongFaZhiExt.Core
     ///         LineageLedger.CollectReignTitles(actorId, list) → 该人历任称号
     ///
     ///   太守：LineageLedger.CopyLordships()       → List&lt;LordshipRecord&gt;{ actorId, actorName, cityName, year, clanId }
+    ///   都尉：LineageLedger.CopyGeneralships()    → List&lt;GeneralshipRecord&gt;{ actorId, actorName, armyName, startYear, endYear, clanId }（2026-12-19 加）
     ///
     ///   在世：Actor.isAlive()，按 actorId 去 World.units 查
     ///   姓氏：账本记录里的 clanId → Clan 的 clan_surname；或直接查人物 data
@@ -39,6 +40,10 @@ namespace ZongFaZhiExt.Core
             public int reignCount;
             /// <summary>当过几次太守。</summary>
             public int lordshipCount;
+            /// <summary>当过几任都尉（2026-12-19）。</summary>
+            public int generalshipCount;
+            /// <summary>都尉任过的军（军名，最多 5 条）。</summary>
+            public List<string> armies = new List<string>();
             /// <summary>最早出现的年份（用于排序）。</summary>
             public int firstYear = int.MaxValue;
             /// <summary>历任称号（如「凡庄襄王」、城名等），最多保留几条。</summary>
@@ -56,10 +61,12 @@ namespace ZongFaZhiExt.Core
             public int rulerCount;        // 出过的国王（人次）
             public int emperorCount;      // 出过的皇帝（人次）
             public int lordshipCount;     // 出过的太守（人次）
+            public int generalshipCount;  // 出过的都尉（任次，2026-12-19）
 
             public int rulerPersons;      // 当过国王的人数
             public int emperorPersons;    // 当过皇帝的人数
             public int lordshipPersons;   // 当过太守的人数
+            public int generalshipPersons;// 当过都尉的人数（2026-12-19）
 
             public List<Notable> notables = new List<Notable>();
         }
@@ -71,6 +78,7 @@ namespace ZongFaZhiExt.Core
         private static MethodInfo _copyReignFacts;
         private static MethodInfo _copyImperialReigns;
         private static MethodInfo _copyLordships;
+        private static MethodInfo _copyGeneralships;
         private static bool _resolved;
 
         private static void EnsureResolved()
@@ -91,6 +99,7 @@ namespace ZongFaZhiExt.Core
                         case "CopyReignFacts": if (_copyReignFacts == null) _copyReignFacts = m; break;
                         case "CopyImperialReigns": if (_copyImperialReigns == null) _copyImperialReigns = m; break;
                         case "CopyLordships": if (_copyLordships == null) _copyLordships = m; break;
+                        case "CopyGeneralships": if (_copyGeneralships == null) _copyGeneralships = m; break;
                     }
                 }
 
@@ -99,7 +108,7 @@ namespace ZongFaZhiExt.Core
 
                 ExtLog.Info($"SurnameDetail: 账本接口 " +
                             $"(国王={_copyReignFacts != null}, 帝王={_copyImperialReigns != null}, " +
-                            $"太守={_copyLordships != null})");
+                            $"太守={_copyLordships != null}, 都尉={_copyGeneralships != null})");
             }
             catch (Exception e)
             {
@@ -194,6 +203,36 @@ namespace ZongFaZhiExt.Core
                     }
                 }
 
+                // ---- 3b. 都尉（2026-12-19：姓氏列表名人加入都尉）----
+                if (_copyGeneralships != null)
+                {
+                    foreach (object rec in InvokeList(_copyGeneralships))
+                    {
+                        long actorId = ReadLong(rec, "actorId");
+                        if (actorId < 0) continue;
+
+                        string surname = ResolveSurnameOfActor(actorId, ReadLong(rec, "clanId"), surnameCache);
+                        if (surname != pSurname) continue;
+
+                        Notable n = GetOrAdd(map, actorId);
+                        n.generalshipCount++;
+                        result.generalshipCount++;
+
+                        if (string.IsNullOrEmpty(n.name))
+                        {
+                            string an = ReadString(rec, "actorName");
+                            if (!string.IsNullOrEmpty(an)) n.name = an;
+                        }
+
+                        string army = ReadString(rec, "armyName");
+                        if (!string.IsNullOrEmpty(army) && !n.armies.Contains(army) && n.armies.Count < 5)
+                            n.armies.Add(army);
+
+                        int sy = (int)ReadLong(rec, "startYear");
+                        if (sy >= 0 && sy < n.firstYear) n.firstYear = sy;
+                    }
+                }
+
                 // ---- 4. 补名字 + 在世状态 ----
                 FillLiveInfo(map);
                 FillReignTitles(map);
@@ -201,12 +240,14 @@ namespace ZongFaZhiExt.Core
                 result.lordshipPersons = 0;
                 result.rulerPersons = 0;
                 result.emperorPersons = 0;
+                result.generalshipPersons = 0;
 
                 foreach (Notable n in map.Values)
                 {
                     if (n.lordshipCount > 0) result.lordshipPersons++;
                     if (n.reignCount > 0) result.rulerPersons++;
                     if (n.wasEmperor) result.emperorPersons++;
+                    if (n.generalshipCount > 0) result.generalshipPersons++;
                 }
 
                 // ---- 5. 在世人口（该姓氏当前活人）----
@@ -233,6 +274,8 @@ namespace ZongFaZhiExt.Core
             r = b.reignCount.CompareTo(a.reignCount);
             if (r != 0) return r;
             r = b.lordshipCount.CompareTo(a.lordshipCount);
+            if (r != 0) return r;
+            r = b.generalshipCount.CompareTo(a.generalshipCount);   // 2026-12-19：都尉
             if (r != 0) return r;
             return string.CompareOrdinal(a.name ?? string.Empty, b.name ?? string.Empty);
         }

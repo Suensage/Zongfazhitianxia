@@ -124,12 +124,16 @@ public class KingdomWindowLedgerPatch : IPatch
         custom_rows += AddWindowEntry(pWindow, method, custom_rows,
             "cn_kingdom_lineage_country", "国史", "iconKingdomList",
             delegate(Kingdom selected, Transform anchor) { CountryHistoryWindow.Open(selected.getID(), anchor); });
-        custom_rows += AddWindowEntry(pWindow, method, custom_rows,
-            "cn_temple_title", "太庙", "iconClanList",
-            delegate(Kingdom selected, Transform anchor) { TempleHallWindow.Open(selected.getID(), anchor); });
-        custom_rows += AddWindowEntry(pWindow, method, custom_rows,
-            "cn_lingyan_title", "凌烟阁", "iconKings",
-            delegate(Kingdom selected, Transform anchor) { LingyanGalleryWindow.Open(selected.getID(), anchor); });
+        // 2026-12-20：流寇只废除「太庙」「凌烟阁」两个入口；本纪/国史/传承/纪元 照常（建国后一切恢复）
+        if (!IsBanditKingdom(SelectedMetas.selected_kingdom))
+        {
+            custom_rows += AddWindowEntry(pWindow, method, custom_rows,
+                "cn_temple_title", "太庙", "iconClanList",
+                delegate(Kingdom selected, Transform anchor) { TempleHallWindow.Open(selected.getID(), anchor); });
+            custom_rows += AddWindowEntry(pWindow, method, custom_rows,
+                "cn_lingyan_title", "凌烟阁", "iconKings",
+                delegate(Kingdom selected, Transform anchor) { LingyanGalleryWindow.Open(selected.getID(), anchor); });
+        }
         if (AddEraRow(pWindow, method, custom_rows)) custom_rows++;
         if (AddStatusRow(pWindow, method, custom_rows)) custom_rows++;
         if (AddStateKindRow(pWindow, method, custom_rows)) custom_rows++;
@@ -145,6 +149,25 @@ public class KingdomWindowLedgerPatch : IPatch
             _logged_row = true;
             Debug.Log("[CN_Lineage] 统计行入口已加上");
         }
+    }
+
+    private static bool IsBanditKingdom(Kingdom pKingdom)
+    {
+        try { return pKingdom != null && pKingdom.data != null && ZongFaZhiExt.States.StateKindSystem.IsBandit(pKingdom); }
+        catch { return false; }
+    }
+
+    /// <summary>2026-12-20：流寇的王国窗口只加「本纪」「国史」两行（点开都是《实录》），不加宗法入口。</summary>
+    private static void AddBanditEntry(KingdomWindow pWindow, MethodInfo pShowStatRow)
+    {
+        int custom_rows = 0;
+        custom_rows += AddWindowEntry(pWindow, pShowStatRow, custom_rows,
+            "cn_kingdom_lineage_chronicle", "本纪", "iconClock",
+            delegate(Kingdom selected, Transform anchor) { ChronicleWindow.Open(selected, anchor); });
+        custom_rows += AddWindowEntry(pWindow, pShowStatRow, custom_rows,
+            "cn_kingdom_lineage_country", "国史", "iconKingdomList",
+            delegate(Kingdom selected, Transform anchor) { CountryHistoryWindow.Open(selected.getID(), anchor); });
+        MatchStripes(pWindow, custom_rows);
     }
 
     /// <summary>沿用原版行池、图标和数值按钮；每次点击都重取当前国家。</summary>

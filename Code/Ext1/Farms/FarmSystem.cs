@@ -33,6 +33,18 @@ namespace ZongFaZhiExt.Farms
         /// <summary>作物生长速度倍率（0.5 = 减半；2026-12-16 用户定「再减半」→ 0.25）。</summary>
         public const float GROWTH_MULTIPLIER = 0.25f;
 
+        // ── 2026-12-18 二期：相对现在再降产 ──
+        //   · 小麦：现在 ×0.25 → 0.125（周期再 ×2，vanilla ×8）
+        //   · 9 种经济作物：现在 ×0.25 → 0.0625（周期再 ×4，vanilla ×16）
+        //   · 其它 Wheat 组件植物（果丛等非经济作物）：保持 0.25
+        public const float WHEAT_GROWTH_MULTIPLIER = 0.125f;
+        public const float ECON_GROWTH_MULTIPLIER = 0.0625f;
+        public static readonly string[] EconCropIds =
+        {
+            "crystal_plant", "fruit_bush", "candy_plant", "desert_plant", "snow_plant",
+            "corrupted_plant", "flame_flower", "green_herb", "mushroom_red"
+        };
+
         public static bool Enabled = true;
 
         // 诊断
@@ -79,7 +91,7 @@ namespace ZongFaZhiExt.Farms
                     {
                         pHarmony.Patch(m,
                             prefix: new HarmonyMethod(typeof(FarmSystem), nameof(GrowthPrefix)));
-                        ExtLog.Info($"FarmSystem: 已挂 Wheat.update（生长 ×{GROWTH_MULTIPLIER}）");
+                        { ExtLog.Info($"FarmSystem: 已挂 Wheat.update（小麦 ×{WHEAT_GROWTH_MULTIPLIER}；经济作物 ×{ECON_GROWTH_MULTIPLIER}；其它 ×{GROWTH_MULTIPLIER}）"); LogGrowthDiag(); }
                     }
                 }
             }
@@ -133,6 +145,10 @@ namespace ZongFaZhiExt.Farms
             }
             catch (Exception e) { ExtLog.Warn("FarmSystem: 风车禁令挂载失败 " + e.Message); }
 
+            // ── ⑤ 经济田（每 4 块田 1 块种非麦作物；采集工种植；每株 2 产物、每次收获 1/5 重种）──
+            try { EconFarmSystem.Install(pHarmony); }
+            catch (Exception e) { ExtLog.Warn("FarmSystem: 经济田挂载失败 " + e.Message); }
+
             _patched = true;
         }
 
@@ -143,6 +159,33 @@ namespace ZongFaZhiExt.Farms
         /// `canUseBuildAsset(order, city)`。这里直接否决风车的订单，
         /// 游牧城市就不会建风车了。
         /// </summary>
+        private static bool _windmillCapLogged, _dockCapLogged;
+
+        /// <summary>2026-12-19：数城里现有的某 type 建筑（直接遍历 city.buildings，不走可能过期的 buildings_dict_type 缓存）。
+        /// 2026-12-20：只数「活着、不在移除中、不是废墟」的 —— 被拆成废墟的旧码头/风车不再占上限
+        ///   （此前废墟仍算 → 上限永远卡住：码头升不了级 → 没有运输船 → 不向别的岛扩张）。</summary>
+        private static int CityBuildingsOfType(City pCity, string pType)
+        {
+            int n = 0;
+            try
+            {
+                var bs = pCity.buildings;
+                if (bs == null) return 0;
+                for (int i = 0; i < bs.Count; i++)
+                {
+                    Building b = bs[i];
+                    if (b == null || b.asset == null || b.data == null) continue;
+                    if (b.asset.type != pType) continue;
+                    bool dead = false;
+                    try { dead = b.isRuin() || b.isOnRemove() || b.isRemoved(); } catch { }
+                    if (dead) continue;
+                    n++;
+                }
+            }
+            catch { }
+            return n;
+        }
+
         private static bool WindmillBlockPrefix(BuildOrder __0, City __1, ref bool __result)
         {
             if (!Enabled) return true;
@@ -150,12 +193,29 @@ namespace ZongFaZhiExt.Farms
             try
             {
                 if (__0 == null || __1 == null) return true;
+                BuildingAsset asset = __0.getBuildingAsset(__1, null);
+                if (asset == null) return true;
+
+                // 2026-12-19 用户定：一城只建 1 座风车。 （原版 limit_type 风车=1 没拦住多建）
+                // ★ 2026-12-20 报错修：**升级订单（upgrade=true）不占「新建」名额** —— 此前一刀切把
+                //   `order_windmill_0` 的升级单也拦了 → 风车升不到 windmill_human_1。
+                // ★ 2026-12-20 15:2x 用户定：**码头数量限制放开**（此前一城 1 码头 → 升级单被拦 / 清存量
+                //   年年拆码头 → 码头少、transport 船造不出来 → 不向远岛扩张）。码头完全交回原版 limit_type=5。
+                bool isUpgrade = false;
+                try { isUpgrade = __0.upgrade; } catch { }
+                if (!isUpgrade)
+                {
+                    if (asset.type == "type_windmill" && CityBuildingsOfType(__1, "type_windmill") >= 1)
+                    {
+                        if (!_windmillCapLogged) { _windmillCapLogged = true; ExtLog.Info("BuildCap: 风车一城上限 1 —— 已有风车，否决再建"); }
+                        __result = false;
+                        return false;
+                    }
+                }
+
                 StateKind cityKind = StateKindSystem.ProductionKind(__1);
                 if (cityKind != StateKind.Nomadic && cityKind != StateKind.Commercial
                     && cityKind != StateKind.Stronghold) return true;
-
-                BuildingAsset asset = __0.getBuildingAsset(__1, null);
-                if (asset == null) return true;
 
                 // 风车：游牧 / 商业 / 据点 都禁建
                 if (asset.type == "type_windmill")
@@ -264,18 +324,15 @@ namespace ZongFaZhiExt.Farms
                 CheckCalls++;
                 FarmPlotPlanner.FeedWhitelist(__0);
 
-                // 游牧：清空原版扩张池，防止风车农夫继续把田扩到 1/50 以上。
-                // （原版农夫只会从 calculated_place_for_farms 里选点，
-                //   我们从不给它喂这个池，清掉后原版扩张就彻底停了）
+                // 所有城市都不让原版农夫再扩田：
+                //   原版 behFindTileForFarm 把「带野植被的格」也当可扩点（canRemoveForFarms=flora），
+                //   BehMakeFarm 直接在植被上铺耕地 → 田里长野草/野果；
+                //   原版风车扩出来的麦田还会被我们矩形田吸收/改经济田 → 反复「清麦」。
+                //   田全部由 FarmPlotPlanner 自己规划（已有田在 Rebuild 时接管）。
                 try
                 {
-                    StateKind cityKind = StateKindSystem.ProductionKind(__0);
-                    if (cityKind == StateKind.Nomadic || cityKind == StateKind.Commercial
-                        || cityKind == StateKind.Stronghold)
-                    {
-                        WorldTileContainer place = __0.calculated_place_for_farms;
-                        if (place != null) place.Clear();
-                    }
+                    WorldTileContainer place = __0.calculated_place_for_farms;
+                    if (place != null) place.Clear();
                 }
                 catch { }
             }
@@ -291,14 +348,32 @@ namespace ZongFaZhiExt.Farms
         /// Wheat.update(float pDeltaTime) 里累加 grow_time。
         /// 把 deltaTime 减半即等价于生长速度减半。
         /// </summary>
-        private static void GrowthPrefix(ref float __0)
+        /// <summary>按作物资产给生长倍率：wheat→WHEAT_GROWTH_MULTIPLIER；9 种经济作物→ECON_GROWTH_MULTIPLIER；其它→GROWTH_MULTIPLIER。</summary>
+        private static float GrowthMultFor(Wheat pWheat)
+        {
+            try
+            {
+                Building b = pWheat != null ? pWheat.building : null;
+                string id = (b != null && b.asset != null) ? b.asset.id : null;
+                if (id == "wheat") return WHEAT_GROWTH_MULTIPLIER;
+                if (!string.IsNullOrEmpty(id))
+                {
+                    for (int i = 0; i < EconCropIds.Length; i++)
+                        if (EconCropIds[i] == id) return ECON_GROWTH_MULTIPLIER;
+                }
+            }
+            catch { }
+            return GROWTH_MULTIPLIER;
+        }
+
+        private static void GrowthPrefix(Wheat __instance, ref float __0)
         {
             if (!Enabled) return;
 
             try
             {
                 // 实例方法：__instance 是 this，第一个参数是 __0（不是 __1）
-                __0 *= GROWTH_MULTIPLIER;
+                __0 *= GrowthMultFor(__instance);
                 GrowthTicks++;
             }
             catch { }
@@ -334,10 +409,27 @@ namespace ZongFaZhiExt.Farms
                 if (fiGrow != null && fiGrow.FieldType == typeof(float))
                 {
                     float v = (float)fiGrow.GetValue(asset);
-                    fiGrow.SetValue(asset, v * 4f);   // 0.25 倍生长 = growth_time ×4
-                    ExtLog.Info($"FarmSystem: 兜底生效 —— wheat.growth_time {v} → {v * 4f}");
+                    fiGrow.SetValue(asset, v * 8f);   // 0.25 倍生长 = growth_time ×4
+                    ExtLog.Info($"FarmSystem: 兜底生效 —— wheat.growth_time {v} → {v * 8f}");
                 }
                 else ExtLog.Warn("FarmSystem: 兜底失败，growth_time 字段不可用");
+
+                // 2026-12-18 兜底时经济作物也 ×16（相对现在再 ×4）
+                for (int ci = 0; ci < EconCropIds.Length; ci++)
+                {
+                    try
+                    {
+                        object ca = get.Invoke(lib, new object[] { EconCropIds[ci] });
+                        if (ca == null) continue;
+                        FieldInfo fg = ca.GetType().GetField("growth_time", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (fg != null && fg.FieldType == typeof(float))
+                        {
+                            float cv = (float)fg.GetValue(ca);
+                            fg.SetValue(ca, cv * 16f);
+                        }
+                    }
+                    catch { }
+                }
             }
             catch (Exception e)
             {
@@ -346,6 +438,41 @@ namespace ZongFaZhiExt.Farms
         }
 
         // ═══════════ 工具 ═══════════
+
+        /// <summary>2026-12-18：启动时打一次——各作物 asset 的 growth_time / wheat 标志（确认 9 种经济作物确实走 Wheat.update）。</summary>
+        private static void LogGrowthDiag()
+        {
+            try
+            {
+                Type tMgr = FindGameType("AssetManager");
+                if (tMgr == null) return;
+                FieldInfo fi = tMgr.GetField("buildings", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                object lib = fi != null ? fi.GetValue(null) : null;
+                if (lib == null) return;
+                MethodInfo get = lib.GetType().GetMethod("get", new[] { typeof(string) });
+                if (get == null) return;
+                string[] ids = new string[EconCropIds.Length + 1];
+                ids[0] = "wheat";
+                for (int i = 0; i < EconCropIds.Length; i++) ids[i + 1] = EconCropIds[i];
+                string s = "";
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    try
+                    {
+                        object asset = get.Invoke(lib, new object[] { ids[i] });
+                        if (asset == null) { s += " " + ids[i] + "=缺;"; continue; }
+                        FieldInfo fg = asset.GetType().GetField("growth_time", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        FieldInfo fw = asset.GetType().GetField("wheat", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        float gv = fg != null ? Convert.ToSingle(fg.GetValue(asset)) : -1f;
+                        bool wv = fw != null && Convert.ToBoolean(fw.GetValue(asset));
+                        s += " " + ids[i] + "=" + gv.ToString("0.##") + "f/" + (wv ? "W" : "-") + ";";
+                    }
+                    catch { }
+                }
+                ExtLog.Info("GrowthDiag:" + s);
+            }
+            catch { }
+        }
 
         internal static Type FindGameType(string pName)
         {

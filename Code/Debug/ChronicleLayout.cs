@@ -183,6 +183,35 @@ internal static class ChronicleLayout
         }
 
         AddAggregatedBuilds(entries, ordinary, ordinaryOrders);
+
+        // 2026-12-18 去重：同盟瓦解被记两次 —— Ext1Chronicle「X之盟瓦解，各自为政。」+
+        //   原版离盟的「「X」罢/解/散。」→ 同年已有长句时丢弃短句。
+        List<ChronicleEntry> deduped = new List<ChronicleEntry>(entries.Count);
+        HashSet<string> seenOfficeText = new HashSet<string>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ChronicleEntry cur = entries[i];
+            string t = cur.text ?? string.Empty;
+            bool drop = false;
+            // 2026-12-18 旧档：满任→原地复任 的同一 office 句重复出现 → 只留第一条
+            if (LooksLikeOfficeEntry(t) && !seenOfficeText.Add(t)) drop = true;
+            if (t.Length >= 4 && t[0] == '「' && (t.EndsWith("」罢。") || t.EndsWith("」解。") || t.EndsWith("」散。")))
+            {
+                string inner = t.Substring(1, t.Length - 4);
+                if (inner.Length > 0)
+                {
+                    for (int k = 0; k < entries.Count; k++)
+                    {
+                        if (k == i || entries[k].year != cur.year) continue;
+                        string o = entries[k].text ?? string.Empty;
+                        if (o.IndexOf("之盟瓦解", StringComparison.Ordinal) >= 0 && o.IndexOf(inner, StringComparison.Ordinal) >= 0) { drop = true; break; }
+                    }
+                }
+            }
+            if (!drop) deduped.Add(cur);
+        }
+        entries = deduped;
+
         entries.Sort(Compare);
         return entries;
     }
@@ -263,6 +292,20 @@ internal static class ChronicleLayout
             ? ChronicleEvents.YearText(first)
             : ChronicleEvents.YearText(first) + "至" + ChronicleEvents.YearText(last);
         return date + "，" + body + "。";
+    }
+
+    /// <summary>2026-12-18：认「官僚 office 行」（只对这些行做旧档重复折叠；不动 引种/官道 等其它句）。</summary>
+    private static bool LooksLikeOfficeEntry(string pText)
+    {
+        if (string.IsNullOrEmpty(pText)) return false;
+        if (pText.IndexOf("任满离任", StringComparison.Ordinal) >= 0) return true;
+        if (pText.IndexOf("迁任", StringComparison.Ordinal) >= 0) return true;
+        if (pText.IndexOf("左迁", StringComparison.Ordinal) >= 0) return true;
+        if (pText.IndexOf("改土归流", StringComparison.Ordinal) >= 0) return true;
+        if (pText.IndexOf("削流为土", StringComparison.Ordinal) >= 0) return true;
+        if (pText.IndexOf("太守，", StringComparison.Ordinal) >= 0 && pText.EndsWith("罢。", StringComparison.Ordinal)) return true;
+        if (pText.IndexOf("复以本地", StringComparison.Ordinal) >= 0 && pText.EndsWith("为土官。", StringComparison.Ordinal)) return true;   // 旧「削流为土」句
+        return false;
     }
 
     private static int Compare(ChronicleEntry pLeft, ChronicleEntry pRight)

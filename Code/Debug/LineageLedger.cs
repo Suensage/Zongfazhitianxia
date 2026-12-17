@@ -555,6 +555,24 @@ internal sealed class DisplacementRecord
     public string toKingdomName = string.Empty;
     public string fromCityName = string.Empty;
     public string toCityName = string.Empty;
+    /// <summary>2026-12-19：因被掠而失去的职位（「王位」「河东镇太守之职」「河东镇都尉之职」；多项以「、」连）。空 = 被掠前无职。</summary>
+    public string lostTitle = string.Empty;
+}
+
+/// <summary>
+/// 人物事迹（2026-12-18）：扩展模块里「由某人主事」的功业（修官道、引种、掠劫、筑据点、置殖民地、迁都、商业立国…）。
+/// text 是谓语（列传拼成「{姓名}{text}。」，如「督修自A至B官道，以通商旅」）。只增不裁；旧档缺此集合按空表读入，不升版本。
+/// </summary>
+internal sealed class DeedRecord
+{
+    public long actorId = -1L;
+    public string actorName = string.Empty;
+    public int year = -1;
+    public long kingdomId = -1L;
+    public string kingdomName = string.Empty;
+    public string cityName = string.Empty;
+    public string kind = string.Empty;
+    public string text = string.Empty;
 }
 
 /// <summary>
@@ -737,6 +755,10 @@ internal static class CountryEventKind
     public const string StrongholdAbandoned = "StrongholdAbandoned";
     /// <summary>据点扩为城市：据点满 10 年，扩为普通县邑（扩展模块 据点系统，2026-12-16 晚）。</summary>
     public const string StrongholdUpgraded = "StrongholdUpgraded";
+    /// <summary>通官道：同国两城之间修成官道（扩展模块 官道网络，2026-12-17）。</summary>
+    public const string RoadBuilt = "RoadBuilt";
+    /// <summary>引种：城引种新的经济作物（扩展模块 经济田，2026-12-18）。</summary>
+    public const string CropIntroduced = "CropIntroduced";
     /// <summary>劫掠：入寇他国城郭，掠财富、毁屋、掠人（扩展模块 劫掠系统）。</summary>
     public const string RaidSacked = "RaidSacked";
 
@@ -778,6 +800,8 @@ internal static class ReignEndKind
 {
     public const string Deposed = "Deposed";
     public const string Abdicated = "Abdicated";
+    /// <summary>2026-12-19：被掠失位——在位者被劫掠掳走，失去王位（非死亡、非主动退位）。</summary>
+    public const string Captured = "Captured";
     public const string Replaced = "Replaced";
     public const string Death = "Death";
     public const string CountryEnded = "CountryEnded";
@@ -960,6 +984,8 @@ internal sealed class LedgerFileDto
     public List<LordshipRecord> lordships = new List<LordshipRecord>();
     // 2026-12-16 晚：被掠事实（劫掠掠走的无家可归者 → 列传「遭际」）。旧档缺字段按空表读入。
     public List<DisplacementRecord> displacements = new List<DisplacementRecord>();
+    // 2026-12-18：人物事迹（扩展模块主事者 → 列传「事迹」）。旧档缺字段按空表读入。
+    public List<DeedRecord> deeds = new List<DeedRecord>();
     public List<ReignFact> reignFacts = new List<ReignFact>();
     public long nextGeneralshipId = 1L;
     public List<GeneralshipRecord> generalships = new List<GeneralshipRecord>();
@@ -1102,6 +1128,8 @@ internal static partial class LineageLedger
     // 2026-12-16 晚：被掠事实层（只增不裁；按（人, 年, 原城, 掠入城）去重）。
     private static List<DisplacementRecord> _displacements = new List<DisplacementRecord>();
     private static HashSet<string> _displacementKeys = new HashSet<string>();
+    private static List<DeedRecord> _deeds = new List<DeedRecord>();
+    private static HashSet<string> _deedKeys = new HashSet<string>();
     // 谱面统计按人直读，避免每次刷新重扫全表。
     private static Dictionary<long, int> _reignsByActor = new Dictionary<long, int>();
     private static Dictionary<long, List<string>> _lordCitiesByActor = new Dictionary<long, List<string>>();
@@ -1272,6 +1300,8 @@ internal static partial class LineageLedger
         _lordshipSites = new HashSet<string>();
         _displacements = new List<DisplacementRecord>();
         _displacementKeys = new HashSet<string>();
+        _deeds = new List<DeedRecord>();
+        _deedKeys = new HashSet<string>();
         _reignsByActor = new Dictionary<long, int>();
         _lordCitiesByActor = new Dictionary<long, List<string>>();
         _lordshipsSeeded = false;
@@ -1565,6 +1595,15 @@ internal static partial class LineageLedger
                 {
                     if (item == null || item.actorId < 0L) continue;
                     LoadDisplacement(item);
+                }
+            }
+
+            if (data.deeds != null)
+            {
+                foreach (DeedRecord item in data.deeds)
+                {
+                    if (item == null || item.actorId < 0L || string.IsNullOrEmpty(item.text)) continue;
+                    LoadDeed(item);
                 }
             }
 
@@ -2010,6 +2049,7 @@ internal static partial class LineageLedger
         WriteItems(pWriter, serializer, "clanTies", _clanTies);
         WriteItems(pWriter, serializer, "lordships", _lordships);
         WriteItems(pWriter, serializer, "displacements", _displacements);
+        WriteItems(pWriter, serializer, "deeds", _deeds);
         WriteItems(pWriter, serializer, "reignFacts", _reignFacts);
         pWriter.WritePropertyName("nextGeneralshipId", false);
         pWriter.WriteValue(_nextGeneralshipId);
@@ -2775,6 +2815,14 @@ internal static partial class LineageLedger
         if (!string.IsNullOrEmpty(record.deathNarrative)) return;
         CountryRecord country;
         string name = _countries.TryGetValue(kingdomId, out country) ? country.Name() : ledger == null ? string.Empty : ledger.name;
+        // 2026-12-19：因掠失位（Captured）后已为布衣，死时不再以「王/崩」书之；只书「卒于X，享年N」。
+        if (record.endKind == ReignEndKind.Captured)
+        {
+            string npcPlace = string.IsNullOrEmpty(city) ? string.Empty : "于" + city;
+            string npcAge = record.deathAge > 0 ? "，享年" + ChronicleText.Number(record.deathAge) : string.Empty;
+            record.deathNarrative = record.toName + "卒" + npcPlace + npcAge + "。";
+            return;
+        }
         string formal = record.IsRebelLeader ? record.restorationRole : ChronicleText.WorldTitle(ReignTitling.RegnalFromInitial(record), name, record.realm);
         record.deathNarrative = ChronicleText.DeathSentence(formal, record.toName, fact, city, record.deathAge,
             ChronicleText.StableSeed(kingdomId, actor.data.id, year, record.deathCause));
@@ -2782,6 +2830,22 @@ internal static partial class LineageLedger
 
     private static void FinalizeDeathTitles(KingdomLedger ledger, ReignRecord record, int year)
     {
+        // 2026-12-20 流寇：无庙号、无谥号（整国不进庙谥体系）
+        try
+        {
+            if (ledger != null)
+            {
+                Kingdom bk = World.world != null && World.world.kingdoms != null ? World.world.kingdoms.get(ledger.kingdomId) : null;
+                if (bk != null && ZongFaZhiExt.States.StateKindSystem.IsBandit(bk))
+                {
+                    record.posthumous = string.Empty;
+                    record.temple = string.Empty;
+                    record.posthumousFinalized = true;
+                    return;
+                }
+            }
+        }
+        catch { }
         var scope = ReignTitling.Scope(ledger);
         if (!record.IsRebelLeader && string.IsNullOrEmpty(record.posthumous))
         {
@@ -3267,6 +3331,22 @@ internal static partial class LineageLedger
     }
 
     /// <summary>某国的国家级事件（按写入顺序）。亡国后仍可按 id 查询；走按国索引，不扫全表。</summary>
+    /// <summary>2026-12-20：流寇建国时清掉该王国 ID 上残留的旧账（王国 ID 复用：新国可能继承到旧死国的朝表/事件）。
+    /// 只删该国自己的国家档案/继位流水/国家事件，不动别的国。</summary>
+    public static void ForgetCountry(long pKingdomId)
+    {
+        try
+        {
+            if (pKingdomId < 0L) return;
+            _countries.Remove(pKingdomId);
+            _kingdoms.Remove(pKingdomId);
+            List<CountryEvent> evs;
+            if (_countryEventsByKingdom.TryGetValue(pKingdomId, out evs)) _countryEventsByKingdom.Remove(pKingdomId);
+            _countryEvents.RemoveAll(e => e != null && e.kingdomId == pKingdomId);
+        }
+        catch { }
+    }
+
     public static IReadOnlyList<CountryEvent> CountryEvents(long pKingdomId)
     {
         if (pKingdomId < 0L) return NoCountryEvents;
@@ -3785,7 +3865,33 @@ internal static partial class LineageLedger
             if (fact != null) result.Add(new DisplacementRecord { actorId = fact.actorId, actorName = fact.actorName,
                 year = fact.year, fromKingdomId = fact.fromKingdomId, fromKingdomName = fact.fromKingdomName,
                 toKingdomId = fact.toKingdomId, toKingdomName = fact.toKingdomName,
-                fromCityName = fact.fromCityName, toCityName = fact.toCityName });
+                fromCityName = fact.fromCityName, toCityName = fact.toCityName,
+                lostTitle = fact.lostTitle });
+        return result;
+    }
+
+    /// <summary>按落表顺序复制人物事迹（列传只读消费用，2026-12-18）。</summary>
+    /// <summary>2026-12-23：该人本游戏年是否有某类事迹？（只读、倒序扫 _deeds，不分配列表）</summary>
+    public static bool HasDeedThisYear(long pActorId, string pKind)
+    {
+        int year = 0;
+        try { year = Date.getCurrentYear(); } catch { }
+        for (int i = _deeds.Count - 1; i >= 0; i--)
+        {
+            DeedRecord d = _deeds[i];
+            if (d == null || d.year != year || d.actorId != pActorId) continue;
+            if (d.kind == pKind) return true;
+        }
+        return false;
+    }
+
+    internal static List<DeedRecord> CopyDeeds()
+    {
+        List<DeedRecord> result = new List<DeedRecord>(_deeds.Count);
+        foreach (DeedRecord fact in _deeds)
+            if (fact != null) result.Add(new DeedRecord { actorId = fact.actorId, actorName = fact.actorName,
+                year = fact.year, kingdomId = fact.kingdomId, kingdomName = fact.kingdomName,
+                cityName = fact.cityName, kind = fact.kind, text = fact.text });
         return result;
     }
 
@@ -3985,6 +4091,11 @@ internal static partial class LineageLedger
                     if (renamed.kind == CountryEventKind.Renamed && renamed.dynastyIndex == item.index &&
                         renamed.year == pRecord.restoration.resolvedYear && !string.IsNullOrEmpty(renamed.newName))
                         name = renamed.newName;
+            // 2026-12-19：和议/复国未成撤军号（同朝改名，普通国名）后，国号以撤号后的国名（lastName）为准。
+            else if (pRecord.restoration?.naming?.nameTransitionFinalized == true &&
+                     (pRecord.restoration.status == RestorationStatus.Peace || pRecord.restoration.status == RestorationStatus.Failed) &&
+                     item.index == pRecord.restoration.claimedDynastyIndex && !string.IsNullOrEmpty(item.lastName))
+                name = item.lastName;
             if (string.IsNullOrEmpty(name)) continue;
 
             string realm = RealmName.FromName(name);
@@ -4506,6 +4617,53 @@ internal static partial class LineageLedger
     private static string DisplacementKey(long pActorId, int pYear, string pFrom, string pTo)
     {
         return pActorId + "|" + pYear + "|" + (pFrom ?? string.Empty) + "|" + (pTo ?? string.Empty);
+    }
+
+    /// <summary>
+    /// 记一条人物事迹（2026-12-18）：扩展模块主事者的功业 → 列传「事迹」段。
+    /// 由扩展模块 官道/劫掠/殖民地/据点/游牧/商业/经济引种/军费等调用（反射）；只记事实，不改玩法；读档只读态下跳过。
+    /// 幂等键 = actorId|year|kind|cityName|text（同人同年同事迹只落一条）。
+    /// </summary>
+    public static void RecordDeed(long pActorId, string pActorName,
+        long pKingdomId, string pKingdomName, string pCityName, string pKind, string pText)
+    {
+        if (ReadOnly || !_world_ready) return;
+        if (pActorId < 0L || string.IsNullOrEmpty(pText)) return;
+        int year = 0;
+        try { year = Date.getCurrentYear(); } catch { }
+        AddDeed(pActorId, pActorName, year, pKingdomId, pKingdomName, pCityName, pKind, pText);
+    }
+
+    private static void AddDeed(long pActorId, string pActorName, int pYear,
+        long pKingdomId, string pKingdomName, string pCityName, string pKind, string pText)
+    {
+        if (pActorId < 0L || string.IsNullOrEmpty(pText)) return;
+        string text = pText.Trim();
+        if (!_deedKeys.Add(DeedKey(pActorId, pYear, pKind, pCityName, text))) return;
+        _deeds.Add(new DeedRecord
+        {
+            actorId = pActorId,
+            actorName = pActorName ?? string.Empty,
+            year = pYear,
+            kingdomId = pKingdomId,
+            kingdomName = pKingdomName ?? string.Empty,
+            cityName = pCityName ?? string.Empty,
+            kind = pKind ?? string.Empty,
+            text = text
+        });
+        _historyRevision++;
+    }
+
+    private static void LoadDeed(DeedRecord pItem)
+    {
+        if (pItem == null || pItem.actorId < 0L || string.IsNullOrEmpty(pItem.text)) return;
+        if (!_deedKeys.Add(DeedKey(pItem.actorId, pItem.year, pItem.kind, pItem.cityName, pItem.text))) return;
+        _deeds.Add(pItem);
+    }
+
+    private static string DeedKey(long pActorId, int pYear, string pKind, string pCity, string pText)
+    {
+        return pActorId + "|" + pYear + "|" + (pKind ?? string.Empty) + "|" + (pCity ?? string.Empty) + "|" + (pText ?? string.Empty);
     }
 
     /// <summary>

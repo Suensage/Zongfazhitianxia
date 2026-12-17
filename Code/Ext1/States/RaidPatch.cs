@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using HarmonyLib;
 using ZongFaZhiExt.Core;
@@ -157,6 +157,13 @@ namespace ZongFaZhiExt.States
                     __result = true;
                     return false;
                 }
+
+                // 2026-12-20 流寇：被掠过的国 ↔ 流寇 = 仇怨敌对（弃寨清仇后失效）；劫掠窗口内也算敌对
+                if (BanditSystem.Enabled && BanditSystem.IsBanditEnemyPair(__instance, __0))
+                {
+                    __result = true;
+                    return false;
+                }
             }
             catch { }
             return true;
@@ -168,9 +175,10 @@ namespace ZongFaZhiExt.States
         {
             try
             {
-                if (!RaidSystem.Enabled || !__1) return;
+                if (!__1) return;
 
-                int rule = RaidSystem.RaidAttackRule(__instance, __0);
+                int rule = RaidSystem.Enabled ? RaidSystem.RaidAttackRule(__instance, __0) : 0;
+                if (rule == 0 && BanditSystem.Enabled) rule = BanditSystem.BanditAttackRule(__instance, __0);
 
                 if (rule < 0)
                 {
@@ -203,8 +211,9 @@ namespace ZongFaZhiExt.States
         {
             try
             {
-                if (!RaidSystem.Enabled || __instance == null) return;
-                RaidSystem.NoteDeath(__instance, __1);
+                if (__instance == null) return;
+                if (RaidSystem.Enabled) RaidSystem.NoteDeath(__instance, __1);
+                if (BanditSystem.Enabled) BanditSystem.NoteDeath(__instance, __1);
             }
             catch { }
         }
@@ -215,8 +224,9 @@ namespace ZongFaZhiExt.States
         {
             try
             {
-                if (!RaidSystem.Enabled || __instance == null) return;
-                RaidSystem.NoteHouseDestroyed(__instance);
+                if (__instance == null) return;
+                if (RaidSystem.Enabled) RaidSystem.NoteHouseDestroyed(__instance);
+                if (BanditSystem.Enabled) BanditSystem.NoteHouseDestroyed(__instance);
             }
             catch { }
         }

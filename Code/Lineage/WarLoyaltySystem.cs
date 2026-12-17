@@ -412,7 +412,9 @@ internal static class WarLoyaltySystem
     }
 
     private static bool IsRegularArmy(Army army, City city, Kingdom kingdom) =>
-        army != null && army.isAlive() && army.getCity() == city && city.getArmy() == army &&
+        army != null && army.isAlive() && army.getCity() == city &&
+        // 2026-12-21 招安旁路军：城的主军仍是 city.army，但旁路军也算「正规从征」→ 交战记录/军志 從征紀事 才记得上它。
+        (city.getArmy() == army || ZongFaZhiExt.Armies.AuxArmySystem.IsAux(army)) &&
         city.kingdom == kingdom && army.getKingdom() == kingdom;
 
     private static bool AddSoldiers(HashSet<long> soldiers, Army army, Kingdom kingdom, out bool fighting)

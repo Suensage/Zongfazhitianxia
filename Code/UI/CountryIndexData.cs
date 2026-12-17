@@ -95,6 +95,8 @@ namespace Chinese_Name.ui
                 {
                     PolityView polity = polities[k];
                     if (polity == null) continue;
+                    // 2026-12-20：跳过旧档流寇时代误记的空名朝
+                    if (string.IsNullOrEmpty(polity.name) && string.IsNullOrEmpty(polity.realm) && string.IsNullOrEmpty(polity.firstName)) continue;
                     bool alivePolity = polity.current && !gone;
                     if (alivePolity && !pIncludeAlive) continue;
                     if (pFilter == CountryIndexFilter.RemovedOnly &&
@@ -343,6 +345,10 @@ namespace Chinese_Name.ui
                 return string.IsNullOrEmpty(pPolity.endRelatedKingdomName)
                     ? L("cn_country_cause_restoration_union", "同旗归并")
                     : string.Format(L("cn_country_cause_restoration_union_to", "同旗归并于{0}"), pPolity.endRelatedKingdomName);
+            if (pPolity.endCause == "Amnesty")
+                return string.IsNullOrEmpty(pPolity.endRelatedKingdomName)
+                    ? L("cn_country_cause_amnesty", "受招安")
+                    : string.Format(L("cn_country_cause_amnesty_to", "受{0}招安"), pPolity.endRelatedKingdomName);
             if (pPolity.endCause == CountryRemovalCause.Partitioned)
                 return L("cn_country_cause_partitioned", "断统瓦解");
             if (pPolity.endCause == CountryRemovalCause.Disaster)

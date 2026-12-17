@@ -11,8 +11,9 @@ namespace ZongFaZhiExt.UI
     ///
     /// 复用宗法制 UiWindow.OpenReader 外壳，风格与主列表一致。
     /// 关键信息：
-    ///   - 顶部：在世人口、出过多少国王/皇帝/太守
-    ///   - 列表：每个人物一行，标注【在世】/【故去】，标出身份（帝王/国王/太守）
+    ///   - 顶部：在世人口、出过多少国王/皇帝/太守/都尉
+    ///   - 列表：每个人物一行，标注【在世】/【故去】，标出身份（帝王/国王/太守/都尉）
+    ///   - 2026-12-19：名人加入都尉；**在世**人物整行可点 → 选中并定位到该人物（同原版「定位」）。
     /// </summary>
     internal static class SurnameDetailWindow
     {
@@ -103,12 +104,13 @@ namespace ZongFaZhiExt.UI
             AddStat(ref x, pY, "帝王", d.emperorPersons, UiBridge.ColorGold);
             AddStat(ref x, pY, "国王", d.rulerPersons, UiBridge.ColorOrange);
             AddStat(ref x, pY, "太守", d.lordshipPersons, UiBridge.ColorCyan);
+            AddStat(ref x, pY, "都尉", d.generalshipPersons, UiBridge.ColorAlive);
             AddStat(ref x, pY, "名人", d.notables.Count, UiBridge.ColorText);
 
             pY += 40f;
 
             // 人次说明
-            string detail = $"历代合计：称帝 {d.emperorCount} 次 · 为王 {d.rulerCount} 任 · 任太守 {d.lordshipCount} 次";
+            string detail = $"历代合计：称帝 {d.emperorCount} 次 · 为王 {d.rulerCount} 任 · 任太守 {d.lordshipCount} 次 · 任都尉 {d.generalshipCount} 任";
             UiBridge.TextAt(_content, detail, 14, TextAnchor.MiddleLeft, UiBridge.ColorMuted,
                 LeftPad, pY, DesignWidth - LeftPad - RightPad, 22f);
 
@@ -125,7 +127,7 @@ namespace ZongFaZhiExt.UI
                 pX + 42f, pY, 70f, 30f, true);
             if (vt != null) { vt.raycastTarget = false; vt.fontStyle = FontStyle.Bold; }
 
-            pX += 122f;
+            pX += 96f;
         }
 
         private static void RenderHeader(ref float pY)
@@ -171,8 +173,11 @@ namespace ZongFaZhiExt.UI
                     Image bg = UiBridge.Hairline(_content, LeftPad, pY,
                         DesignWidth - LeftPad - RightPad,
                         new Color(0f, 0f, 0f, 0.04f));
-                    if (bg != null) bg.rectTransform.sizeDelta =
-                        new Vector2(DesignWidth - LeftPad - RightPad, RowHeight - 4f);
+                    if (bg != null)
+                    {
+                        bg.rectTransform.sizeDelta = new Vector2(DesignWidth - LeftPad - RightPad, RowHeight - 4f);
+                        bg.raycastTarget = false;   // 2026-12-19：别挡住整行点击
+                    }
                 }
 
                 float ty = pY + 7f;
@@ -190,12 +195,16 @@ namespace ZongFaZhiExt.UI
                 Color roleColor = n.wasEmperor ? UiBridge.ColorGold
                     : n.reignCount > 0 ? UiBridge.ColorOrange
                     : n.lordshipCount > 0 ? UiBridge.ColorCyan
+                    : n.generalshipCount > 0 ? UiBridge.ColorAlive
                     : UiBridge.ColorMuted;
                 AddCell(role, 290f, ty, 180f, 15, roleColor);
 
                 // 概况
                 string info = BuildInfo(n);
                 AddCell(info, 480f, ty, 320f, 13, UiBridge.ColorMuted);
+
+                // 2026-12-19：在世名人整行可点 → 定位到该人物（故去者不可点）
+                if (n.alive) AddRowClickZone(i, pY, n);
 
                 pY += RowHeight;
             }
@@ -208,9 +217,10 @@ namespace ZongFaZhiExt.UI
             if (n.wasEmperor) return "帝王";
             if (n.reignCount > 0)
                 return n.reignCount > 1 ? $"国王×{n.reignCount}" : "国王";
-            if (n.lordshipCount > 0)
-                return n.lordshipCount > 1 ? $"太守×{n.lordshipCount}" : "太守";
-            return "—";
+            var roles = new List<string>();
+            if (n.lordshipCount > 0) roles.Add(n.lordshipCount > 1 ? $"太守×{n.lordshipCount}" : "太守");
+            if (n.generalshipCount > 0) roles.Add(n.generalshipCount > 1 ? $"都尉×{n.generalshipCount}" : "都尉");
+            return roles.Count > 0 ? string.Join("·", roles.ToArray()) : "—";
         }
 
         private static string BuildInfo(SurnameDetail.Notable n)
@@ -224,6 +234,12 @@ namespace ZongFaZhiExt.UI
             {
                 string cities = string.Join("、", n.cities.ToArray());
                 parts.Add("任 " + cities + (n.lordshipCount > n.cities.Count ? " 等" : ""));
+            }
+
+            if (n.armies != null && n.armies.Count > 0)
+            {
+                string armies = string.Join("、", n.armies.ToArray());
+                parts.Add("都尉 " + armies + (n.generalshipCount > n.armies.Count ? " 等" : ""));
             }
 
             if (n.reignCount > 0 && n.lordshipCount > 0)
@@ -242,8 +258,8 @@ namespace ZongFaZhiExt.UI
             int total = _data.notables.Count;
             int pages = Mathf.Max(1, Mathf.CeilToInt(total / (float)PageSize));
 
-            UiBridge.TextAt(_content, $"共 {total} 位 · 第 {_page + 1}/{pages} 页",
-                14, TextAnchor.MiddleLeft, UiBridge.ColorMuted, LeftPad, fy, 300f, 26f);
+            UiBridge.TextAt(_content, $"共 {total} 位 · 第 {_page + 1}/{pages} 页 · 点在世人物可定位",
+                14, TextAnchor.MiddleLeft, UiBridge.ColorMuted, LeftPad, fy, 420f, 26f);
 
             float bx = DesignWidth - RightPad - 76f;
             UiBridge.Plate(_content, "btn_next", "下一页", bx, fy, 76f, 26f,
@@ -254,6 +270,80 @@ namespace ZongFaZhiExt.UI
             UiBridge.Plate(_content, "btn_prev", "上一页", bx, fy, 76f, 26f,
                 delegate { if (_page > 0) { _page--; Render(); } },
                 UiBridge.ColorText, 14f);
+        }
+
+        // ═══════════ 2026-12-19：在世名人整行点击 → 选中 + 定位（仿 原版/简报「定位」）═══════════
+
+        private static void AddRowClickZone(int pRowIndex, float pY, SurnameDetail.Notable pNotable)
+        {
+            try
+            {
+                var go = new GameObject("surname_row_click_" + pRowIndex, typeof(RectTransform));
+                go.transform.SetParent(_content, false);
+
+                RectTransform rt = go.GetComponent<RectTransform>();
+                rt.anchorMin = new Vector2(0f, 1f);
+                rt.anchorMax = new Vector2(0f, 1f);
+                rt.pivot = new Vector2(0f, 1f);
+                rt.anchoredPosition = new Vector2(LeftPad, -pY);
+                rt.sizeDelta = new Vector2(DesignWidth - LeftPad - RightPad, RowHeight);
+
+                Image img = go.AddComponent<Image>();
+                img.color = new Color(1f, 1f, 1f, 0.02f);
+                img.raycastTarget = true;
+
+                Button btn = go.AddComponent<Button>();
+                btn.targetGraphic = img;
+                btn.transition = Selectable.Transition.ColorTint;
+                ColorBlock colors = btn.colors;
+                colors.normalColor = new Color(1f, 1f, 1f, 0.02f);
+                colors.highlightedColor = new Color(0.72f, 0.62f, 0.32f, 0.22f);   // 金色悬停
+                colors.pressedColor = new Color(0.72f, 0.62f, 0.32f, 0.36f);
+                colors.selectedColor = new Color(1f, 1f, 1f, 0.02f);
+                colors.disabledColor = new Color(1f, 1f, 1f, 0f);
+                colors.colorMultiplier = 1f;
+                colors.fadeDuration = 0.08f;
+                btn.colors = colors;
+
+                long actorId = pNotable.actorId;
+                string nm = pNotable.name;
+                btn.onClick.AddListener(delegate { LocateActor(actorId, nm); });
+
+                // 放最底层（文字 raycastTarget 已关），整行都能点到
+                go.transform.SetAsFirstSibling();
+            }
+            catch (Exception e) { ExtLog.Debug("SurnameDetailWindow.AddRowClickZone: " + e.Message); }
+        }
+
+        /// <summary>在世名人 → 选中该人物并把镜头定位过去（同 WorldBriefingWindow.LocateLivingActor 的做法）。</summary>
+        private static void LocateActor(long pActorId, string pName)
+        {
+            try
+            {
+                Actor live = null;
+                try
+                {
+                    if (World.world != null && World.world.units != null) live = World.world.units.get(pActorId);
+                }
+                catch { live = null; }
+
+                if (live == null || live.data == null || live.isRekt() || !live.isAlive())
+                {
+                    WorldTip.showNowTop("该人物已不在世，无法定位。", false);
+                    return;
+                }
+
+                try { SelectedUnit.clear(); SelectedUnit.select(live, true); } catch { }
+                try { if (World.world != null) World.world.locatePosition(live.current_position); } catch { }
+
+                string nm = !string.IsNullOrEmpty(pName) ? pName : (live.data.name ?? string.Empty);
+                WorldTip.showNowTop("已定位至 " + nm, false);
+
+                // 关掉详情 + 列表窗口，让玩家直接看到地图上的人（同 军史「定位」）
+                Close();
+                try { ScrollWindow.hideAllEvent(); } catch { }
+            }
+            catch (Exception e) { ExtLog.Debug("SurnameDetailWindow.LocateActor: " + e.Message); }
         }
 
         private static void AddCell(string pText, float pX, float pY, float pW,

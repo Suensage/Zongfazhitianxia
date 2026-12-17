@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using ZongFaZhiExt.Core;
 using ZongFaZhiExt.Cities;
@@ -33,7 +33,13 @@ namespace ZongFaZhiExt.States
         Colony = 3,
 
         /// <summary>据点：王国扩张时建立的小型军事据点（面积 1/10、居民上限 10、可驻军、禁风车/市场）。仅作城市性质。</summary>
-        Stronghold = 4
+        Stronghold = 4,
+
+        /// <summary>流寇（2026-12-20 用户定）：无领土的特殊国家；无庙谥/无凌烟阁/不称帝；无城或 1 营寨。</summary>
+        Bandit = 5,
+
+        /// <summary>营寨（2026-12-20）：流寇扎寨时的城种（面积半径 3/~32 zone、人口上限 50、无农田/官制）；仅作城市性质。</summary>
+        BanditCamp = 6
     }
 
     /// <summary>
@@ -69,10 +75,18 @@ namespace ZongFaZhiExt.States
         public const string ValueCommercial = "commercial";
         public const string ValueColony = "colony";
         public const string ValueStronghold = "stronghold";
+        public const string ValueBandit = "bandit";
+        public const string ValueBanditCamp = "bandit_camp";
 
-        // ── 自动判定参数（2026-12-14 调整：荒漠+冻土+山地+雪峰 ≥ 50% → 游牧）──
-        /// <summary>游牧地形（荒漠/冻土/山地/雪峰）占比阈值：不小于一半即游牧。</summary>
+        // ── 自动判定参数（2026-12-14：荒漠+冻土+山地+雪峰 ≥ 50% → 游牧；2026-12-18 放宽：加草原/岩石，半权重）──
+        /// <summary>游牧地形加权占比阈值：> 50% 必游牧；= 50% 一半概率（城市确定性 50/50）；< 50% 农耕。</summary>
         public const float PASTORAL_THRESHOLD = 0.50f;
+        /// <summary>
+        /// 软游牧地形（草原 biome_grass / 岩石 biome_rocklands）的权重：0.5。
+        /// 硬游牧（荒漠/冻土/山地/雪峰）= 1.0。
+        /// 例：纯草地城 = 0.5 → 恰好阈值 → 一半概率成游牧（建城按城市确定性 50/50）。
+        /// </summary>
+        public const float SOFT_PASTORAL_WEIGHT = 0.50f;
         /// <summary>判别所需的最小样本格数。</summary>
         public const int MIN_TILES = 80;
 
@@ -98,8 +112,9 @@ namespace ZongFaZhiExt.States
         /// v4：加「商业」城市性质 + 建城即判 + 单城国才判商业（2026-12-15）。
         /// v5：加「殖民地」性质（需求21；2026-12-15）。
         /// v6：加「据点」城市性质（2026-12-15）。
+        /// v7：游牧地形放宽：草原/岩石 半权重（2026-12-18）。
         /// </summary>
-        public const int RULE_VERSION = 6;
+        public const int RULE_VERSION = 7;
 
         /// <summary>判定规则版本存档键。</summary>
         public const string KeyRuleVersion = "ext1_state_rule_ver";
@@ -220,6 +235,37 @@ namespace ZongFaZhiExt.States
         public static bool IsNomadic(Kingdom pKingdom)
         {
             return GetKind(pKingdom) == StateKind.Nomadic;
+        }
+
+        /// <summary>流寇（特殊国家）。</summary>
+        public static bool IsBandit(Kingdom pKingdom)
+        {
+            return GetKind(pKingdom) == StateKind.Bandit;
+        }
+
+        /// <summary>流寇营寨（城种）。</summary>
+        public static bool IsBanditCampCity(City pCity)
+        {
+            return GetCityKind(pCity) == StateKind.BanditCamp;
+        }
+
+        private static bool HasBanditCampCity(Kingdom pKingdom)
+        {
+            try
+            {
+                List<City> cs = pKingdom.cities;
+                if (cs == null) return false;
+                for (int i = 0; i < cs.Count; i++)
+                {
+                    City c = cs[i];
+                    if (c == null || c.data == null) continue;
+                    string raw = string.Empty;
+                    try { c.data.get(KeyCityKind, out raw, string.Empty); } catch { }
+                    if (raw == ValueBanditCamp) return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         /// <summary>城市性质 = 游牧（按城市，不看国家）。</summary>
@@ -506,6 +552,7 @@ namespace ZongFaZhiExt.States
             try
             {
                 if (pKingdom == null || pKingdom.data == null) return;
+                if (pKind == StateKind.Bandit || pKind == StateKind.BanditCamp) return;   // 2026-12-20 流寇：国号由 BanditSystem 起（城镇+自取名+贼/寇）
                 if (pKingdom.isRekt() || !pKingdom.isAlive()) return;
 
                 string cur = pKingdom.name;
@@ -658,6 +705,9 @@ namespace ZongFaZhiExt.States
 
                 // 据点：城市性质恒为「据点」（不参与商业分/地形重算）
                 if (hasCur && cur == StateKind.Stronghold) return StateKind.Stronghold;
+
+                // 营寨（2026-12-20）：流寇扎寨的城种，不参与商业分/地形重算
+                if (hasCur && cur == StateKind.BanditCamp) return StateKind.BanditCamp;
                 try
                 {
                     if (pCity.kingdom != null && IsColonyKingdom(pCity.kingdom))
@@ -795,7 +845,7 @@ namespace ZongFaZhiExt.States
             try
             {
                 int total = 0;
-                int harsh = 0;
+                float harsh = 0f;
 
                 List<TileZone> zones = pCity.zones;
                 for (int zi = 0; zi < zones.Count; zi++)
@@ -814,14 +864,19 @@ namespace ZongFaZhiExt.States
                         if (ty.liquid || ty.ocean) continue;
 
                         total++;
-                        if (IsPastoralTile(t)) harsh++;
+                        float w = PastoralWeight(t);
+                        if (w > 0f) harsh += w;
                     }
                 }
 
                 if (total < CITY_MIN_TILES) return StateKind.Agrarian;
 
-                pPastoralRatio = (float)harsh / total;
-                return pPastoralRatio >= PASTORAL_THRESHOLD ? StateKind.Nomadic : StateKind.Agrarian;
+                pPastoralRatio = harsh / total;
+                // 2026-12-18：> 50% 必游牧；恰 50%（如纯草地：0.5 权重）→ 一半概率（按城市确定性 50/50，避免逐年抖动）；< 50% 农耕
+                if (pPastoralRatio > PASTORAL_THRESHOLD) return StateKind.Nomadic;
+                if (pPastoralRatio >= PASTORAL_THRESHOLD - 0.0001f)
+                    return TieBreakNomad(pCity) ? StateKind.Nomadic : StateKind.Agrarian;
+                return StateKind.Agrarian;
             }
             catch
             {
@@ -846,6 +901,7 @@ namespace ZongFaZhiExt.States
             try
             {
                 if (IsColonyKingdom(pKingdom)) return StateKind.Colony;
+                if (HasBanditCampCity(pKingdom)) return StateKind.Bandit;
 
                 List<City> cities = pKingdom.cities;
                 if (cities == null || cities.Count == 0) return StateKind.Agrarian;
@@ -942,6 +998,9 @@ namespace ZongFaZhiExt.States
                     // 殖民地：性质由 ColonySystem 管理（纳贡/独立），不参与年度重判
                     if (IsColonyKingdom(k)) continue;
 
+                    // 2026-12-20：流寇（特殊国家）不参与按城市自动判定 / 城市性质重算
+                    if (GetKind(k) == StateKind.Bandit) continue;
+
                     // 先确保已有判定（含旧规则迁移）
                     StateKind old = GetKind(k);
 
@@ -987,7 +1046,71 @@ namespace ZongFaZhiExt.States
             }
         }
         /// <summary>
-        /// 该格是否属于「荒漠 / 冻土 / 山地 / 雪峰」（游牧地形）。
+        /// 该格对「游牧地形占比」的加权贡献：
+        ///   · 硬游牧（荒漠/冻土/山地/雪峰）= 1.0；
+        ///   · 软游牧（草原 biome_grass / 岩石 biome_rocklands）= 0.5；
+        ///   · 其它 = 0。
+        /// 主地形与顶层地形都看（沙漠、冻土是顶层地形；山地、雪峰是基础地形）。
+        /// </summary>
+        private static float PastoralWeight(WorldTile pTile)
+        {
+            try
+            {
+                TileTypeBase main = pTile.main_type;
+                TileTypeBase cur = pTile.Type;
+
+                if (IsPastoralType(main)) return 1f;
+                if (cur != null && cur != main && IsPastoralType(cur)) return 1f;
+                if (IsSoftPastoralType(main)) return SOFT_PASTORAL_WEIGHT;
+                if (cur != null && cur != main && IsSoftPastoralType(cur)) return SOFT_PASTORAL_WEIGHT;
+            }
+            catch { }
+            return 0f;
+        }
+
+        /// <summary>软游牧地形：草原（biome_grass / grass_low,high）与岩石（biome_rocklands / rocklands_low,high）。</summary>
+        private static bool IsSoftPastoralType(TileTypeBase pType)
+        {
+            if (pType == null) return false;
+            try
+            {
+                string id = pType.id;
+                if (!string.IsNullOrEmpty(id) && SoftPastoralTileIds.Contains(id)) return true;
+                string biome = pType.biome_id;
+                if (!string.IsNullOrEmpty(biome) && SoftPastoralBiomeIds.Contains(biome)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// 恰好 50% 时的确定性平局：按城市 ID + 中心坐标哈希 → 50/50（同一城始终同结果，不逐年抖动；
+        /// 世界内草地/岩石城约一半成游牧）。
+        /// </summary>
+        private static bool TieBreakNomad(City pCity)
+        {
+            try
+            {
+                long id = 0;
+                try { id = pCity.getID(); } catch { }
+                int cx = 0, cy = 0;
+                try
+                {
+                    WorldTile t = pCity.getTile(true);
+                    if (t != null) { cx = t.x; cy = t.y; }
+                }
+                catch { }
+                long h = id * 6364136223846793005L + (long)cx * 1442695040888963407L + (long)cy * 2654435761L;
+                h ^= (h >> 33);
+                h *= -4417276706812531889L;
+                h ^= (h >> 29);
+                return (h & 1L) == 0L;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 该格是否属于「荒漠 / 冻土 / 山地 / 雪峰」（硬游牧地形）。
         /// 主地形与顶层地形都看（沙漠、冻土是顶层地形；山地、雪峰是基础地形）。
         /// </summary>
         private static bool IsPastoralTile(WorldTile pTile)
@@ -1036,6 +1159,19 @@ namespace ZongFaZhiExt.States
         private static readonly HashSet<string> PastoralBiomeIds = new HashSet<string>
         {
             "biome_desert", "biome_permafrost", "biome_hill"
+        };
+
+        /// <summary>软游牧地形 id：草原 / 岩石（半权重 0.5）。</summary>
+        private static readonly HashSet<string> SoftPastoralTileIds = new HashSet<string>
+        {
+            "grass_low", "grass_high",
+            "rocklands_low", "rocklands_high"
+        };
+
+        /// <summary>软游牧生物群系：草原 / 岩石。</summary>
+        private static readonly HashSet<string> SoftPastoralBiomeIds = new HashSet<string>
+        {
+            "biome_grass", "biome_rocklands"
         };
 
         // ═══════════ 周期刷新 ═══════════
@@ -1134,6 +1270,8 @@ namespace ZongFaZhiExt.States
             if (pKind == StateKind.Commercial) return ValueCommercial;
             if (pKind == StateKind.Colony) return ValueColony;
             if (pKind == StateKind.Stronghold) return ValueStronghold;
+            if (pKind == StateKind.Bandit) return ValueBandit;
+            if (pKind == StateKind.BanditCamp) return ValueBanditCamp;
             return ValueAgrarian;
         }
 
@@ -1148,6 +1286,8 @@ namespace ZongFaZhiExt.States
             if (s == ValueCommercial) { pKind = StateKind.Commercial; return true; }
             if (s == ValueColony) { pKind = StateKind.Colony; return true; }
             if (s == ValueStronghold) { pKind = StateKind.Stronghold; return true; }
+            if (s == ValueBandit) { pKind = StateKind.Bandit; return true; }
+            if (s == ValueBanditCamp) { pKind = StateKind.BanditCamp; return true; }
             return false;
         }
 
@@ -1159,6 +1299,8 @@ namespace ZongFaZhiExt.States
                 case StateKind.Commercial: return "商业";
                 case StateKind.Colony: return "殖民地";
                 case StateKind.Stronghold: return "据点";
+                case StateKind.Bandit: return "流寇";
+                case StateKind.BanditCamp: return "营寨";
                 case StateKind.Agrarian: return "农耕";
                 default: return pKind.ToString();
             }

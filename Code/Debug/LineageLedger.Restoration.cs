@@ -133,7 +133,7 @@ internal static partial class LineageLedger
     private static bool CanWithdrawRestoration(CountryRecord country)
     {
         RestorationClaim claim = country?.restoration;
-        return claim != null && !country.HasEnded() &&
+        return claim != null && !country.HasEnded() && claim.naming?.nameTransitionFinalized != true &&
             (claim.status == RestorationStatus.Claimed ||
              (claim.status == RestorationStatus.Failed || claim.status == RestorationStatus.Peace) &&
              (country.Current()?.index == claim.claimedDynastyIndex ||
@@ -151,6 +151,67 @@ internal static partial class LineageLedger
                 reign.accessionKind != AccessionKinds.Provisional &&
                 !IsRestorationRoyal(claim, source, reign.toId)) return reign;
         return null;
+    }
+
+    /// <summary>
+    /// 2026-12-19：和议结案 / 复国未成 → 撤「XX复XX军」军号，改称普通国名。
+    ///   旧：只有「非宗室即位」才会走 WithdrawRestoration 改名；若仍是故朝宗室继统（父子兄弟相继），
+    ///   国名会一直挂着起义军号（换好几个继统还是「XX复XX军」）。
+    ///   这里做「同朝改名」：朝次不变（仍为 claimedDynastyIndex）、太祖不变；只把国名/朝号换普通名，
+    ///   宣称上记 nameTransitionFinalized 防重入；不改 status（Peace/Failed 的史笔照旧）。
+    /// </summary>
+    private static bool TryDropRestorationArmyName(Kingdom kingdom, CountryRecord country, int year,
+        Func<Predicate<string>, string> generateName)
+    {
+        if (kingdom == null || kingdom.data == null || country?.restoration == null) return false;
+        RestorationClaim claim = country.restoration;
+        RestorationNamingSnapshot snapshot = claim.naming;
+        if (claim.status != RestorationStatus.Peace && claim.status != RestorationStatus.Failed) return false;
+        if (snapshot == null || snapshot.nameTransitionFinalized) return false;
+        if (country.Current()?.index != claim.claimedDynastyIndex)
+        {
+            snapshot.nameTransitionFinalized = true;   // 已不在宣称朝次上：不由这里管
+            return false;
+        }
+        string oldName = kingdom.name ?? string.Empty;
+        if (!string.Equals(oldName, snapshot.uprisingName, StringComparison.Ordinal))
+        {
+            snapshot.nameTransitionFinalized = true;   // 玩家/别处已改名：认账，不覆盖
+            return false;
+        }
+        _countries.TryGetValue(claim.sourceKingdomId, out CountryRecord source);
+        DynastyRecord former = RestorationDynasty(source, claim.sourceDynastyIndex);
+        // 朝中已有非宗室即位 → 仍走原「撤称」（Withdrawn / 不能证明出自故朝宗室）那条路。
+        if (DisqualifiedRestorationReign(country, former, year) != null) return false;
+
+        bool Accept(string candidate) => IsOrdinaryRestorationName(candidate, oldName, claim, source, former);
+        string name = null;
+        try { name = generateName != null ? generateName(Accept) : RealmNamer.GenerateName(kingdom, Accept); }
+        catch (Exception e) { ModClass.LogWarning("复国未成撤军号生成普通国名失败：" + e.Message); }
+        if (!Accept(name))
+        {
+            name = RealmName.Fallback + "国";
+            while (!Accept(name)) name = RealmName.Fallback + name;
+            ModClass.LogWarning("复国未成撤军号未取得可用命名资源，使用后备国名：" + name);
+        }
+
+        snapshot.nameTransitionFinalized = true;
+        string note = claim.status == RestorationStatus.Peace
+            ? "和议结案，复国未成，撤复国之称" : "复国未成，撤复国之称";
+        RecordCountryRenamed(kingdom.getID(), oldName, name, year, note, claim.claimedDynastyIndex);
+        kingdom.data.name = name;
+        if (_kingdoms.TryGetValue(kingdom.getID(), out KingdomLedger ledger)) ledger.name = name;
+        DynastyRecord dynasty = country.Current();
+        if (dynasty != null)
+        {
+            dynasty.lastName = name;
+            dynasty.realm = RealmName.Derive(name);
+        }
+        RebaseReignRealms(country);
+        try { RealmNamer.SyncKingdomArmies(kingdom); } catch { }
+        _historyRevision++;
+        RequestChronicleFlush();
+        return true;
     }
 
     private static bool WithdrawRestoration(Kingdom kingdom, CountryRecord country, Actor king, int year,
@@ -243,6 +304,8 @@ internal static partial class LineageLedger
         if (ReadOnly || !_world_ready || kingdom?.data == null ||
             !_countries.TryGetValue(kingdom.getID(), out CountryRecord country)) return false;
         SettleEarlierRestorationWar(country, year);
+        // 2026-12-19：和议结案 / 复国未成 → 撤「XX复XX军」军号（同朝改普通国名）；哪怕仍是故朝宗室继统。
+        if (TryDropRestorationArmyName(kingdom, country, year, generateName)) return true;
         if (!CanWithdrawRestoration(country)) return false;
         Actor king = kingdom.king;
         if (!KinUtils.IsAvailable(king)) return false;
@@ -583,7 +646,8 @@ internal static partial class LineageLedger
     }
 
     private static bool IsUnconfirmedRestorationTerm(RestorationClaim claim, ReignRecord record) =>
-        claim != null && (claim.status == RestorationStatus.Claimed || claim.status == RestorationStatus.Failed ||
+        claim != null && claim.naming?.nameTransitionFinalized != true &&
+        (claim.status == RestorationStatus.Claimed || claim.status == RestorationStatus.Failed ||
             claim.status == RestorationStatus.Peace)
         && claim.claimedDynastyIndex == record.dynastyIndex;
 

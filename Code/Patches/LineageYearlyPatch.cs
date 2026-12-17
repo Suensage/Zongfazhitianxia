@@ -165,6 +165,16 @@ public class LineageYearlyPatch : IPatch
             UnityEngine.Debug.LogWarning("[CN_Lineage] 太守致仕巡检异常：" + e);
         }
 
+        try
+        {
+            using (PerfProbe.Measure("Yearly.OfficeReview"))
+                OfficeReviewSystem.Annual();
+        }
+        catch (System.Exception e)
+        {
+            UnityEngine.Debug.LogWarning("[CN_Lineage] 太守考课/官制年度巡检异常：" + e);
+        }
+
         try { MilitaryOfficerService.ReviewAll(); }
         catch (System.Exception e)
         {

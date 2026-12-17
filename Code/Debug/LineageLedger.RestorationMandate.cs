@@ -177,6 +177,12 @@ internal static partial class LineageLedger
         if (ReadOnly || !_world_ready || year < 0) return false;
         if (!_countries.TryGetValue(sourceId, out CountryRecord source)) { reason = "MissingSource"; return false; }
         DynastyRecord dynasty = RestorationDynasty(source, sourceIndex);
+        // 2026-12-21：流寇（贼号朝）不能作为复国对象 —— 「流寇不能复国，转成正常国家才可以」。
+        try
+        {
+            if (IsBanditOriginCountry(source, dynasty)) { reason = "BanditNotRestorable"; return false; }
+        }
+        catch { }
         if (!HasRestorationTerminalKind(dynasty))
         { reason = "SourceNotRestorable"; return false; }
         RestorationMandate mandate = MandateOf(sourceId, sourceIndex);
@@ -190,6 +196,31 @@ internal static partial class LineageLedger
         if (year >= mandate.deadlineYear) { reason = "DeadlineReached"; return false; }
         reason = string.Empty;
         return true;
+    }
+
+    /// <summary>2026-12-21：该故国/该朝是否为流寇（现存流寇王国，或朝名以 贼/寇/盗/匪 结尾）→ 不可复国。</summary>
+    private static bool IsBanditOriginCountry(CountryRecord pSource, DynastyRecord pDynasty)
+    {
+        try
+        {
+            if (pDynasty != null)
+            {
+                string nm = pDynasty.lastName ?? string.Empty;
+                if (nm.Length == 0) nm = pDynasty.realm ?? string.Empty;
+                if (nm.Length > 0)
+                {
+                    char c = nm[nm.Length - 1];
+                    if (c == '贼' || c == '寇' || c == '盗' || c == '匪') return true;
+                }
+            }
+            if (pSource != null && World.world != null && World.world.kingdoms != null)
+            {
+                Kingdom k = World.world.kingdoms.get(pSource.kingdomId);
+                if (k != null && k.data != null && ZongFaZhiExt.States.StateKindSystem.IsBandit(k)) return true;
+            }
+        }
+        catch { }
+        return false;
     }
 
     private static void StartMandateStage(CountryRecord country, DynastyRecord dynasty, int year)

@@ -811,6 +811,8 @@ internal sealed class CountryHistoryReport
             case CountryEventKind.StrongholdFounded: return "筑据点";
             case CountryEventKind.StrongholdAbandoned: return "弃据点";
             case CountryEventKind.StrongholdUpgraded: return "扩为城市";
+        case CountryEventKind.RoadBuilt: return "通官道";
+        case CountryEventKind.CropIntroduced: return "引种";
             case CountryEventKind.RaidSacked: return "劫掠";
             case CountryEventKind.Note: return "附记";
             default: return string.IsNullOrEmpty(pKind) ? "—" : pKind;

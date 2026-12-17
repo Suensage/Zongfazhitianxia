@@ -269,6 +269,23 @@ namespace ZongFaZhiExt.Cities
             return false;
         }
 
+        /// <summary>2026-12-18：供 WarAmbitionSystem 预判——与 startWar 前缀同一口径，这国能否对那国宣战。</summary>
+        public static bool CanDeclare(Kingdom pAttacker, Kingdom pDefender)
+        {
+            try
+            {
+                if (pAttacker == null || pDefender == null || ReferenceEquals(pAttacker, pDefender)) return false;
+                if (pAttacker.data == null || pDefender.data == null) return false;
+                if (IsEmperor(pAttacker)) return true;
+                GeoRegion.Area aArea = AreaOfKingdom(pAttacker);
+                GeoRegion.Area dArea = AreaOfKingdom(pDefender);
+                if (aArea == null || dArea == null) return true;
+                if (aArea.id == dArea.id) return true;
+                return AreasAdjacent(aArea, dArea);
+            }
+            catch { return true; }
+        }
+
         public static void Reset()
         {
             Checked = Blocked = 0;

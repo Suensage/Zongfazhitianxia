@@ -5,6 +5,7 @@ using HarmonyLib;
 using UnityEngine;
 using ZongFaZhiExt.Chronicle;
 using ZongFaZhiExt.Core;
+using ZongFaZhiExt.Economy;
 
 namespace ZongFaZhiExt.States
 {
@@ -55,19 +56,19 @@ namespace ZongFaZhiExt.States
         public const int REP_MIN = 20;
         public const int REP_MAX = 250;
         public const int REP_YEARS = 3;
-        public const int REP_DEFAULT_MISS = 2;
-        public const int REP_DEFAULT_OPINION = -15;
+        public const int REP_DEFAULT_MISS = 3;   // 2026-12-18：2→3（连续 3 年一分未付才违约）
+        public const int REP_DEFAULT_OPINION = -5;   // 2026-12-18：-15→-5（违约不再结深怨→不再「赔不起又接着打」）
         public const int REP_PAID_OPINION = 5;
 
         /// <summary>抽金时每城留底。</summary>
         public const int GOLD_KEEP = 10;
         /// <summary>战后/求和 和约年数（期内双方禁止互相宣战）。</summary>
-        public const int TRUCE_YEARS = 3;   // 2026-12-16：和约 5→3 年（配合联盟稳定度，让世界重新流动）
+        public const int TRUCE_YEARS = 2;   // 2026-12-18：3→2 年（和约更短 → 世界更容易再战）；2026-12-16 曾 5→3
 
         // ② 求和
-        public const int PEACE_MIN_YEARS = 2;
-        public const int PEACE_LONG_YEARS = 6;
-        public const int PEACE_ACCEPT_YEARS = 5;
+        public const int PEACE_MIN_YEARS = 3;    // 2026-12-18：2→3（开战至少打 3 年才谈和，不再一打就求和）
+        public const int PEACE_LONG_YEARS = 8;   // 2026-12-18：6→8（久战才由非惨败一方请和）
+        public const int PEACE_ACCEPT_YEARS = 8; // 2026-12-18：5→8（到 8 年才无条件接受和议）
         public const int PEACE_OFFER_MIN = 10;
         public const int PEACE_OFFER_MAX = 150;
         public const float PEACE_OFFER_PER_RATIO = 30f;
@@ -114,6 +115,16 @@ namespace ZongFaZhiExt.States
         /// <summary>军费封顶保底值（穷国也能收一点，避免完全不痛）。</summary>
         public const int WAR_FEE_MIN_CAP = 20;
 
+        // 2026-12-18：军粮折饷（粮最多抵 90% 军费；1 粮单位 = 1 gold；留口粮 pop×1.0；排除据点）
+        /// <summary>粮最多抵军费的比例（至少 10% 必须用金币付）。</summary>
+        public const float FOOD_COVER_MAX = 0.90f;
+        /// <summary>每点军费折多少粮单位（1 粮 = 1 gold）。</summary>
+        public const float FOOD_PER_GOLD = 1.0f;
+        /// <summary>每城留底口粮 = 人口 × 此值（居民一年只买 0.35/人）。</summary>
+        public const float FOOD_KEEP_PER_POP = 1.0f;
+        /// <summary>军费抽各城金库时每城留底（不再抽到 0）。</summary>
+        public const int WAR_FEE_KEEP_PER_CITY = 5;
+
         // ═══════════ 键 ═══════════
         public const string KeyRepTo = "ext1_rep_to";
         public const string KeyRepLeft = "ext1_rep_left";
@@ -133,6 +144,8 @@ namespace ZongFaZhiExt.States
         public static int PeaceOffersAccepted, PeaceOffersRejected, PeaceGold;
         public static int AidEvents, Gifts, GiftGold;
         public static int WarCost, Deserters, BlockedWars;
+        public static int WarFoodGold, WarFoodUnits;   // 2026-12-18：军粮折饷累计（gold 抵扣 / 粮单位）
+        public static int TransferLossGold;            // 2026-12-18：钱转移的运输损耗（销毁的 gold 累计）
 
         // ═══════════ 状态 ═══════════
         private static bool _patched;
@@ -140,6 +153,8 @@ namespace ZongFaZhiExt.States
         private static int _worldSeed = int.MinValue;
         private static readonly HashSet<long> _raided = new HashSet<long>();
         private static readonly Dictionary<long, int> _lastRejectLog = new Dictionary<long, int>();
+        /// <summary>2026-12-18：已「和谈成功」的战争 id（防同一场仗年年请和 → 无限循环；正常情况下 endWar 后战争即消失）。</summary>
+        private static readonly HashSet<long> _settledWars = new HashSet<long>();
 
         public static void Reset()
         {
@@ -149,15 +164,18 @@ namespace ZongFaZhiExt.States
             PeaceOffersAccepted = PeaceOffersRejected = PeaceGold = 0;
             AidEvents = Gifts = GiftGold = 0;
             WarCost = Deserters = BlockedWars = 0;
+            WarFoodGold = WarFoodUnits = 0;
+            TransferLossGold = 0;
             _raided.Clear();
             _lastRejectLog.Clear();
+            _settledWars.Clear();
         }
 
         public static string Stat()
         {
             return $"赔款 {ReparationsCount} 笔/已付 {ReparationsPaid} gold/违约 {ReparationsDefaulted}；" +
                    $"求和 成 {PeaceOffersAccepted}/拒 {PeaceOffersRejected}（和议金 {PeaceGold}）；" +
-                   $"援助 {AidEvents} 次；赠礼 {Gifts} 次/{GiftGold} gold；军费 {WarCost}，逃兵 {Deserters}；和约拦战 {BlockedWars}";
+                   $"援助 {AidEvents} 次；赠礼 {Gifts} 次/{GiftGold} gold；军费 {WarCost}（粮抵 {WarFoodGold} gold/{WarFoodUnits} 粮），逃兵 {Deserters}；运输损耗 {TransferLossGold} gold；和约拦战 {BlockedWars}；{WarAmbitionSystem.Stat()}；{PeaceTalksSystem.Stat()}" + SafetyGuard.Stat();
         }
 
         // ═══════════ 安装 ═══════════
@@ -214,6 +232,7 @@ namespace ZongFaZhiExt.States
         public static void Tick()
         {
             if (!Enabled) return;
+            if (!SafetyGuard.On("金钱外交")) return;   // 2026-12-18：熔断（30s 内异常 5 次）→ 本局停用金钱外交子系统
 
             try
             {
@@ -235,7 +254,8 @@ namespace ZongFaZhiExt.States
 
                 PerfProbe.Run("Money.DiagWars", () => { DiagWars(); }, "Money.DiagWars: ");
                 PerfProbe.Run("Money.Reparations", () => { TickReparations(year); }, "Money.TickReparations: ");
-                PerfProbe.Run("Money.PeaceOffers", () => { TickPeaceOffers(year); }, "Money.TickPeaceOffers: ");
+                PerfProbe.Run("Money.PeaceOffers", () => { PeaceTalksSystem.Tick(year); }, "Money.PeaceOffers: ");
+                PerfProbe.Run("Money.Ambition", () => { WarAmbitionSystem.Tick(year); }, "Money.Ambition: ");
                 PerfProbe.Run("Money.Aid", () => { TickAid(year); }, "Money.TickAid: ");
                 PerfProbe.Run("Money.Gifts", () => { TickGifts(year); }, "Money.TickGifts: ");
                 PerfProbe.Run("Money.WarCost", () => { TickWarCost(year); }, "Money.TickWarCost: ");
@@ -246,6 +266,7 @@ namespace ZongFaZhiExt.States
             }
             catch (Exception e)
             {
+                SafetyGuard.Fail("金钱外交", e);
                 ExtLog.Debug("Money.Tick: " + e.Message);
             }
         }
@@ -259,6 +280,11 @@ namespace ZongFaZhiExt.States
                 if (!Enabled || __instance == null || __instance.data == null || __0 == null) return;
                 if (!Alive(__instance)) return;                 // 亡国不赔
                 if (ValidCities(__instance).Count == 0) return;  // 已无城 → 不赔
+
+                // 2026-12-18：和谈系统（PeaceTalksSystem）已经按战果结算过的战争 → 不重复赔款
+                int trt = 0;
+                try { __0.data.get(PeaceTalksSystem.KeyTreatyTier, out trt, 0); } catch { trt = 0; }
+                if (trt > 0) return;
 
                 bool isAtt = false;
                 try { isAtt = __0.isAttacker(__instance); } catch { }
@@ -277,32 +303,25 @@ namespace ZongFaZhiExt.States
                 // 战后和约：败方 与 对方全体 停战 N 年
                 for (int i = 0; i < opp.Count; i++) WriteTruce(__instance, opp[i], year + TRUCE_YEARS);
 
-                // 赔款：总额 = clamp(国富×25%, 20, 250)，分 3 年
-                int wealth = GoldOf(__instance);
-                int total = Mathf.RoundToInt(wealth * REP_RATIO);
-                if (total < REP_MIN) total = REP_MIN;
-                if (total > REP_MAX) total = REP_MAX;
-
-                int oldLeft = 0;
-                try { __instance.data.get(KeyRepLeft, out oldLeft, 0); } catch { }
-                int left = oldLeft + total;
-                int yearly = (left + REP_YEARS - 1) / REP_YEARS;
-
-                try { __instance.data.set(KeyRepTo, winner.getID()); } catch { }
-                try { __instance.data.set(KeyRepLeft, left); } catch { }
-                try { __instance.data.set(KeyRepYearly, yearly); } catch { }
-                try { __instance.data.set(KeyRepMiss, 0); } catch { }
-                try { __instance.data.set(KeyRepNext, year + 1); } catch { }
+                // 2026-12-18：赔款改为「一次性按 % 拿」= 败者国库 20% + 每城库存金 20%（借外交大修）
+                //   没有分期 → 没有违约 → 没有「赔不起又接着打」。分期老逻辑只留给旧档已欠的债（TickReparations）。
+                int paid = PeaceTalksSystem.ReparationsOnce(__instance, winner, PeaceTalksSystem.RepRate);
+                if (paid <= 0)
+                {
+                    ExtLog.Info($"Money: [{__instance.name}] 战败于 [{winner.name}] → 无金可赔 → 免赔；和约至 {year + TRUCE_YEARS} 年");
+                    try { Ext1Chronicle.Log(__instance, "war", $"败于{winner.name}，无金可赔。"); } catch { }
+                    return;
+                }
 
                 ReparationsCount++;
-
-                ExtLog.Info($"Money: [{__instance.name}] 战败 → 向 [{winner.name}] 赔款 {total} gold" +
-                            $"（国富 {wealth}×25%；合计 {left}，分 {REP_YEARS} 年，每年约 {yearly}；和约至 {year + TRUCE_YEARS} 年）");
-                try { Ext1Chronicle.Log(__instance, "war", $"败于{winner.name}，输金{CnNum(total)}。"); } catch { }
-                try { Ext1Chronicle.RecordDiplomacy(__instance, "Reparations", $"{__instance.name}败于{winner.name}，赔金{CnNum(total)}，和约{TRUCE_YEARS}年。", winner); } catch { }
+                ReparationsPaid += paid;
+                ExtLog.Info($"Money: [{__instance.name}] 战败 → 向 [{winner.name}] 赔款 {paid} gold（国库 20% + 各城库存金 20%，一次付清；和约至 {year + TRUCE_YEARS} 年）");
+                try { Ext1Chronicle.Log(__instance, "war", $"败于{winner.name}，输金{CnNum(paid)}。"); } catch { }
+                try { Ext1Chronicle.RecordDiplomacy(__instance, "Reparations", $"{__instance.name}败于{winner.name}，赔金{CnNum(paid)}，和约{TRUCE_YEARS}年。", winner); } catch { }
             }
             catch (Exception e)
             {
+                SafetyGuard.Fail("金钱外交", e);
                 ExtLog.Debug("Money.OnLostWar: " + e.Message);
             }
         }
@@ -345,8 +364,10 @@ namespace ZongFaZhiExt.States
                 if (yearly <= 0) yearly = Math.Max(1, (left + REP_YEARS - 1) / REP_YEARS);
                 int pay = Math.Min(yearly, left);
 
-                int shortfall;
-                int moved = TransferGold(k, to, pay, GOLD_KEEP, out shortfall);
+                // 2026-12-18：能付多少付多少（国库 + 各城可动用金）；只有「连续 N 年一分未付」才违约，违约只轻罚（好感 −5）、余款勾销
+                int afford = PayableOf(k);
+                int want = Math.Min(pay, afford);
+                int moved = want > 0 ? PayGold(k, to, want) : 0;
                 left -= moved;
                 ReparationsPaid += moved;
 
@@ -359,7 +380,7 @@ namespace ZongFaZhiExt.States
                     continue;
                 }
 
-                if (moved < pay)
+                if (moved <= 0 && pay > 0)
                 {
                     int miss = 0;
                     try { k.data.get(KeyRepMiss, out miss, 0); } catch { }
@@ -372,19 +393,22 @@ namespace ZongFaZhiExt.States
                         ClearReparation(k);
                         ReparationsDefaulted++;
                         try { OpinionSystem.AddDelta(to, k, REP_DEFAULT_OPINION, "赔款违约", false); } catch { }
-                        ExtLog.Info($"Money: [{k.name}] 赔款违约（连续 {miss} 年付不出）→ 余款 {rest} 勾销，[{to.name}] 对 [{k.name}] 好感 {REP_DEFAULT_OPINION}");
-                        try { Ext1Chronicle.Log(k, "war", $"赔款不继，余金{CnNum(rest)}勾销，两国构怨。"); } catch { }
-                        try { Ext1Chronicle.RecordDiplomacy(k, "Reparations", $"{k.name}赔款不继，余金{CnNum(rest)}勾销，{to.name}由是构怨。", to); } catch { }
+                        ExtLog.Info($"Money: [{k.name}] 赔款违约（连续 {miss} 年一分未付）→ 余款 {rest} 勾销，[{to.name}] 对 [{k.name}] 好感 {REP_DEFAULT_OPINION}");
+                        try { Ext1Chronicle.Log(k, "war", $"赔款不继，余金{CnNum(rest)}勾销。"); } catch { }
+                        try { Ext1Chronicle.RecordDiplomacy(k, "Reparations", $"{k.name}赔款不继，余金{CnNum(rest)}勾销。", to); } catch { }
                     }
                     else
                     {
-                        ExtLog.Info($"Money: [{k.name}] 赔款不足（应付 {pay}，实付 {moved}，缺 {pay - moved}）→ 宽限 1 年（违约 {miss} 次）");
+                        ExtLog.Info($"Money: [{k.name}] 赔款不足（应付 {pay}，实付 0，可动用 {afford}）→ 宽限 1 年（违约 {miss} 次）");
                     }
                 }
                 else
                 {
                     try { k.data.set(KeyRepMiss, 0); } catch { }
-                    ExtLog.Info($"Money: [{k.name}] 赔款 {moved} gold → [{to.name}]（剩余 {left}）");
+                    if (moved < pay)
+                        ExtLog.Info($"Money: [{k.name}] 赔款 {moved}/{pay} gold → [{to.name}]（可动用 {afford}，余 {left}）");
+                    else
+                        ExtLog.Info($"Money: [{k.name}] 赔款 {moved} gold → [{to.name}]（剩余 {left}）");
                 }
 
                 try { k.data.set(KeyRepLeft, left); } catch { }
@@ -404,6 +428,10 @@ namespace ZongFaZhiExt.States
                 try
                 {
                     if (w == null || w.hasEnded() || w.isTotalWar()) continue;
+
+                    long widEarly = 0;
+                    try { widEarly = w.getID(); } catch { }
+                    if (widEarly > 0 && _settledWars.Contains(widEarly)) continue;   // 已和谈过（防重复请和）
 
                     int age = 0;
                     try { age = w.getAge(); } catch { }
@@ -430,9 +458,11 @@ namespace ZongFaZhiExt.States
                             try { if (StateKindSystem.GetKind(k) == StateKind.Colony) continue; } catch { }   // 殖民地不主动求和
 
                             float kPow = PowerOf(k);
-                            bool weak = kPow <= oppPow * 0.6f;
+                            bool weak = kPow <= oppPow * 0.45f;          // 2026-12-18：0.6→0.45（要明显劣势才主动求和）
                             bool longWar = age >= PEACE_LONG_YEARS;
                             if (!weak && !longWar) continue;
+                            // 2026-12-18：久战也只让「确实不占优」的一方请和 → 强势方不能 10 金买和
+                            if (longWar && kPow > oppPow * 0.9f) continue;
 
                             Kingdom target = null;
                             try { target = side == 0 ? w.getMainDefender() : w.getMainAttacker(); } catch { }
@@ -440,26 +470,20 @@ namespace ZongFaZhiExt.States
                                 target = Strongest(opp);
                             if (target == null || ReferenceEquals(target, k)) continue;
 
-                            int offer;
-                            if (longWar)
-                            {
-                                offer = PEACE_OFFER_MIN;
-                            }
-                            else
-                            {
-                                float ratio = (oppPow - kPow) / Math.Max(1f, kPow);
-                                offer = Mathf.RoundToInt(ratio * PEACE_OFFER_PER_RATIO);
-                                if (offer < PEACE_OFFER_MIN) offer = PEACE_OFFER_MIN;
-                                if (offer > PEACE_OFFER_MAX) offer = PEACE_OFFER_MAX;
-                            }
+                            // 2026-12-18：和议金一律按战力差算（久战也不再 10 金买和）
+                            float ratio = (oppPow - kPow) / Math.Max(1f, kPow);
+                            int offer = Mathf.RoundToInt(ratio * PEACE_OFFER_PER_RATIO);
+                            if (offer < PEACE_OFFER_MIN) offer = PEACE_OFFER_MIN;
+                            if (offer > PEACE_OFFER_MAX) offer = PEACE_OFFER_MAX;
 
-                            int available = GoldAvailable(k, GOLD_KEEP);
+                            int available = PayableOf(k);
                             int willPay = Math.Min(offer, available);
                             int targetWealth = GoldOf(target);
 
+                            // 2026-12-18：接受门槛 5→8 年；买和须付「至少 25 且 ≥ 对方国富 15%」；对方很穷(<40)才接受小钱
                             bool accept = (age >= PEACE_ACCEPT_YEARS)
-                                       || (willPay >= (int)(targetWealth * 0.10f))
-                                       || (targetWealth < 50);
+                                       || (willPay >= Math.Max(25, (int)(targetWealth * 0.15f)))
+                                       || (targetWealth < 40 && willPay >= 10);   // 2026-12-18：穷胜方也要见证金 ≥10，不再 0 金就许和
 
                             if (!accept)
                             {
@@ -478,18 +502,17 @@ namespace ZongFaZhiExt.States
                             //   赔款总额 = clamp(请和国国富×25%, 20, 250)（与战败赔款同口径，且不小于和议金）；
                             //   首期 = 总额/3 立即付（有多少付多少），余款走赔款分期（ext1_rep_*）→ 每年 TickReparations 收；
                             //   付不出 → 违约勾销 + 好感 −15（原有逻辑）。
-                            int wealthK = GoldOf(k);
-                            int total = Mathf.RoundToInt(wealthK * REP_RATIO);
-                            if (total < REP_MIN) total = REP_MIN;
+                            // 2026-12-18：赔款按「可动用金」定，且不超过可动用金 → 首期必付得起
+                            int payableK = PayableOf(k);
+                            int total = Mathf.RoundToInt(payableK * REP_RATIO);
+                            if (total < REP_MIN) total = Mathf.Min(REP_MIN, payableK);
                             if (total > REP_MAX) total = REP_MAX;
-                            if (total < offer) total = offer;
+                            if (total < offer) total = Math.Min(offer, payableK);
+                            if (payableK <= 0) total = 0;
 
-                            int first = (total + REP_YEARS - 1) / REP_YEARS;
-                            int avail = GoldAvailable(k, GOLD_KEEP);
-                            int payNow = Math.Min(first, avail);
-
-                            int shortfall;
-                            int paid = payNow > 0 ? TransferGold(k, target, payNow, GOLD_KEEP, out shortfall) : 0;
+                            int first = total > 0 ? (total + REP_YEARS - 1) / REP_YEARS : 0;
+                            int payNow = Math.Min(first, payableK);
+                            int paid = payNow > 0 ? PayGold(k, target, payNow) : 0;
                             PeaceGold += paid;
 
                             int left = total - paid;
@@ -516,12 +539,34 @@ namespace ZongFaZhiExt.States
                             string tn = target.name;
 
                             try { World.world.wars.endWar(w, WarWinner.Peace); }
-                            catch (Exception e) { ExtLog.Debug("Money.endWar: " + e.Message); }
+                            catch (Exception e) { ExtLog.Warn("Money.endWar 异常: " + e.GetType().Name + " " + e.Message); }
+
+                            // 2026-12-18：校验和谈是否真把仗打完（16:48 局发现 辽朝↔霍国+郯国 出现「许和+停战+和约都写了，
+                            //   但战争 #12 仍在、年=10→20，每年请和」的循环）→ 没结束就兜底收场，并把该战争记入 settled 防重复请和
+                            try
+                            {
+                                bool endedNow = false;
+                                try { endedNow = w.hasEnded(); } catch { }
+                                if (!endedNow)
+                                {
+                                    ExtLog.Warn($"Money: 和谈后战争#{widEarly} 未结束（endWar 未生效；{kn}→{tn}，战 {age} 年）→ 兜底收场");
+                                    try { w.setWinner(WarWinner.Peace); } catch { }
+                                    try { w.endForSides(WarWinner.Peace); } catch (Exception e2) { ExtLog.Warn("Money.endForSides 兜底: " + e2.Message); }
+                                    try { if (!w.hasEnded()) w.data.died_time = World.world.getCurWorldTime(); } catch (Exception e3) { ExtLog.Warn("Money.set_died_time 兜底: " + e3.Message); }
+                                    try { World.world.wars.warStateChanged(); } catch { }
+                                }
+                            }
+                            catch (Exception e) { ExtLog.Debug("Money.endWar verify: " + e.Message); }
+                            if (widEarly > 0) { try { _settledWars.Add(widEarly); } catch { } }
 
                             PeaceOffersAccepted++;
                             if (left > 0)
                             {
                                 ExtLog.Info($"Money: [{kn}] 请和于 [{tn}]：赔款总额 {total}（首期 {paid}，余 {left} 分 {(REP_YEARS - 1)} 年 → 每年约 {first}；战 {age} 年）→ [{tn}] 许和；和约至 {pYear + TRUCE_YEARS} 年");
+                            }
+                            else if (total <= 0)
+                            {
+                                ExtLog.Info($"Money: [{kn}] 请和于 [{tn}]：无金可赔（可动用 0；战 {age} 年）→ [{tn}] 许和；和约至 {pYear + TRUCE_YEARS} 年");
                             }
                             else
                             {
@@ -753,18 +798,32 @@ namespace ZongFaZhiExt.States
                 int feeCap = Math.Max(WAR_FEE_MIN_CAP, Mathf.RoundToInt(wealthNow * WAR_FEE_WEALTH_CAP_RATIO));
                 if (fee > feeCap) fee = feeCap;
 
-                int taken = TakeGold(k, fee, 0);
+                // 2026-12-18：军粮折饷 —— 粮最多抵 90% 军费（1 粮 = 1 gold；只抵余粮、留口粮、排除据点）
+                int foodUse = 0;
+                int maxByFood = (int)Math.Floor(fee * FOOD_COVER_MAX / Math.Max(0.01f, FOOD_PER_GOLD));
+                try { foodUse = TakeGrain(k, maxByFood); } catch { foodUse = 0; }
+                if (foodUse > 0) { WarFoodGold += foodUse; WarFoodUnits += foodUse; }
+                int feeGold = fee - foodUse;
+                if (feeGold < 0) feeGold = 0;
+
+                // 军费金币部分：优先国库（交易税/田赋入），不足再扣各城金库（留底 5）
+                int fromTreasury = 0;
+                try { fromTreasury = ZongFaZhiExt.Economy.EconomySystem.TakeTreasury(k, feeGold); } catch { fromTreasury = 0; }
+                int taken = fromTreasury + TakeGold(k, feeGold - fromTreasury, WAR_FEE_KEEP_PER_CITY);
                 WarCost += taken;
 
-                if (taken < fee)
+                if (taken < feeGold)
                 {
-                    int shortfall = fee - taken;
+                    int shortfall = feeGold - taken;
                     int deserters = shortfall / WAR_FEE_DESERT_PER_GOLD;
                     int maxDesert = Math.Max(0, warriors / 3);
                     if (deserters > maxDesert) deserters = maxDesert;
                     int defected = DemoteWarriors(k, deserters);
                     Deserters += defected;
-                    ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 只扣到 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
+                    if (foodUse > 0)
+                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 粮抵 {foodUse} gold（粮 {foodUse} 单位）→ 只扣金 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
+                    else
+                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 只扣到 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
                     if (defected > 0)
                     {
                         int lastChron = 0;
@@ -772,15 +831,112 @@ namespace ZongFaZhiExt.States
                         if (pYear - lastChron >= 3)
                         {
                             try { k.data.set(KeyDefectChron, pYear); } catch { }
-                            try { Ext1Chronicle.Log(k, "war", $"军费不继，兵逃{CnNum(defected)}人。"); } catch { }
+                            try { Ext1Chronicle.WarDefect(k, defected); } catch { }
                         }
                     }
                 }
-                else if (taken > 0)
+                else if (taken > 0 || foodUse > 0)
                 {
-                    ExtLog.Info($"Money: [{k.name}] 军费 {taken} gold（战士 {warriors} 人，金库划出）");
+                    if (foodUse > 0)
+                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 粮抵 {foodUse} gold（粮 {foodUse} 单位）→ 实扣金 {taken}（国库 {fromTreasury} + 各城金库 {taken - fromTreasury}）");
+                    else
+                        ExtLog.Info($"Money: [{k.name}] 军费 {taken} gold（战士 {warriors} 人；国库 {fromTreasury} + 各城金库 {taken - fromTreasury}）");
                 }
             }
+        }
+
+        /// <summary>
+        /// 2026-12-18 粮抵（军粮折饷 / 据点建立·扩张费用）：从各城「余粮」里扣粮（留 人口×FOOD_KEEP_PER_POP 口粮；
+        /// 排除据点——另有存粮/驻军系统）。依次扣 wheat → meat → fish → bread，最多扣 pMaxGold 单位（1 粮 = 1 gold）。
+        /// 返回实际扣下的粮单位。
+        /// </summary>
+        public static int TakeGrain(Kingdom k, int pMaxGold)
+        {
+            if (k == null || pMaxGold <= 0) return 0;
+            int budget = pMaxGold;
+            int taken = 0;
+            List<City> cs = ValidCities(k);
+            string[] foods = { "wheat", "meat", "fish", "bread" };
+            for (int i = 0; i < cs.Count && budget > 0; i++)
+            {
+                City c = cs[i];
+                if (c == null) continue;
+                try
+                {
+                    StateKind ck = StateKindSystem.GetCityKind(c);
+                    if (ck == StateKind.Stronghold) continue;   // 据点有独立存粮/驻军系统，不动
+                }
+                catch { }
+                int pop = 0; try { pop = c.getPopulationPeople(); } catch { pop = 0; }
+                int stock = 0; try { stock = c.countFoodTotal(); } catch { stock = 0; }
+                int reserve = (int)Math.Ceiling(pop * (double)FOOD_KEEP_PER_POP);
+                int surplus = stock - reserve;
+                if (surplus <= 0) continue;
+                int allow = Math.Min(surplus, budget);
+                for (int j = 0; j < foods.Length && allow > 0; j++)
+                {
+                    int have = 0;
+                    try { have = c.getResourcesAmount(foods[j]); } catch { have = 0; }
+                    if (have <= 0) continue;
+                    int take = Math.Min(have, allow);
+                    if (take <= 0) continue;
+                    try { c.takeResource(foods[j], take); } catch { continue; }
+                    allow -= take; budget -= take; taken += take;
+                }
+            }
+            return taken;
+        }
+
+        /// <summary>
+        /// 2026-12-18：某国「余粮」总量 = Σ各城 max(0, countFoodTotal − ceil(人口×FOOD_KEEP_PER_POP))，排除据点。
+        /// 用于「粮抵」上限判断（军费 / 据点建立·扩张费用共用）。
+        /// </summary>
+        public static int FoodSurplusOf(Kingdom k)
+        {
+            if (k == null) return 0;
+            int s = 0;
+            List<City> cs = ValidCities(k);
+            for (int i = 0; i < cs.Count; i++)
+            {
+                City c = cs[i];
+                if (c == null) continue;
+                try
+                {
+                    StateKind ck = StateKindSystem.GetCityKind(c);
+                    if (ck == StateKind.Stronghold) continue;
+                }
+                catch { }
+                int pop = 0; try { pop = c.getPopulationPeople(); } catch { pop = 0; }
+                int stock = 0; try { stock = c.countFoodTotal(); } catch { stock = 0; }
+                int reserve = (int)Math.Ceiling(pop * (double)FOOD_KEEP_PER_POP);
+                int surplus = stock - reserve;
+                if (surplus > 0) s += surplus;
+            }
+            return s;
+        }
+
+        /// <summary>
+        /// 2026-12-18：一笔金币费用（如据点扩张 60 gold）最多可用粮抵多少 = min(费用×FOOD_COVER_MAX(90%), 余粮)（1 粮 = 1 gold）。
+        /// 即：至少 10% 要用金币付。
+        /// </summary>
+        public static int FoodCreditFor(Kingdom k, int pCostGold)
+        {
+            if (k == null || pCostGold <= 0) return 0;
+            int cap = (int)Math.Floor(pCostGold * FOOD_COVER_MAX / Math.Max(0.01f, FOOD_PER_GOLD));
+            int surplus = 0;
+            try { surplus = FoodSurplusOf(k); } catch { surplus = 0; }
+            return Math.Min(cap, surplus);
+        }
+
+        /// <summary>2026-12-18 晚（扩城）：粮抵可到 100%（不超过 cost 与本王国余粮）。
+        ///   穷国（国库可拨 0–5、余粮 53、余粮&lt;60）在「60 gold + 粮抵≤90%」下永远差 1–7 金 → 从不扩张；
+        ///   扩城改为 cost 40 + 粮抵 100% → 余粮够即可。军费/其它仍用 90% 的 FoodCreditFor。</summary>
+        public static int FoodCreditForFull(Kingdom k, int pCostGold)
+        {
+            if (k == null || pCostGold <= 0) return 0;
+            int surplus = 0;
+            try { surplus = FoodSurplusOf(k); } catch { surplus = 0; }
+            return Math.Min(pCostGold, surplus);
         }
 
         private static int DemoteWarriors(Kingdom k, int pCount)
@@ -842,6 +998,16 @@ namespace ZongFaZhiExt.States
                 try { a.data.get(KeyTruce + b.getID(), out ua, 0); } catch { }
                 try { b.data.get(KeyTruce + a.getID(), out ub, 0); } catch { }
                 int u = Math.Max(ua, ub);
+                // 2026-12-18：称臣者不得向宗主宣战（称臣条约期内）
+                long subjTo = -1L;
+                try { a.data.get(PeaceTalksSystem.KeySubjectTo, out subjTo, -1L); } catch { subjTo = -1L; }
+                if (subjTo == b.getID())
+                {
+                    BlockedWars++;
+                    if (BlockedWars <= 10 || (BlockedWars % 50) == 0)
+                        ExtLog.Info($"Money: [{a.name}] 已称臣于 [{b.name}] → 拒绝宣战（累计 {BlockedWars}）");
+                    return false;
+                }
                 if (u <= 0 || u < year) return true;
 
                 BlockedWars++;
@@ -857,7 +1023,7 @@ namespace ZongFaZhiExt.States
 
         // ═══════════ 金库/粮食/战力 工具 ═══════════
 
-        private static bool Alive(Kingdom k)
+        internal static bool Alive(Kingdom k)
         {
             if (k == null) return false;
             try
@@ -868,7 +1034,7 @@ namespace ZongFaZhiExt.States
             catch { return false; }
         }
 
-        private static List<Kingdom> Kings()
+        internal static List<Kingdom> Kings()
         {
             var list = new List<Kingdom>();
             try
@@ -885,7 +1051,7 @@ namespace ZongFaZhiExt.States
             return list;
         }
 
-        private static Kingdom FindKingdom(long pId)
+        internal static Kingdom FindKingdom(long pId)
         {
             try
             {
@@ -901,7 +1067,7 @@ namespace ZongFaZhiExt.States
             return null;
         }
 
-        private static List<City> ValidCities(Kingdom k)
+        internal static List<City> ValidCities(Kingdom k)
         {
             var list = new List<City>();
             if (k == null || k.data == null) return list;
@@ -921,12 +1087,12 @@ namespace ZongFaZhiExt.States
             return list;
         }
 
-        private static int SafeGold(City c)
+        internal static int SafeGold(City c)
         {
             try { return c != null ? c.getResourcesAmount("gold") : 0; } catch { return 0; }
         }
 
-        private static int GoldOf(Kingdom k)
+        internal static int GoldOf(Kingdom k)
         {
             int s = 0;
             var cs = ValidCities(k);
@@ -1031,7 +1197,7 @@ namespace ZongFaZhiExt.States
         }
 
         /// <summary>当前活跃战争：getActiveWars() + 直接扫 wars.list（兜底，防漏）。</summary>
-        private static List<War> ActiveWarList()
+        internal static List<War> ActiveWarList()
         {
             var list = new List<War>();
             try
@@ -1108,19 +1274,19 @@ namespace ZongFaZhiExt.States
             return sb.ToString();
         }
 
-        private static float PowerOf(Kingdom k)
+        internal static float PowerOf(Kingdom k)
         {
             return WarriorsOf(k) * 2f + PopOf(k) * 0.2f + GoldOf(k) / 100f;
         }
 
-        private static float SidePower(List<Kingdom> pSide)
+        internal static float SidePower(List<Kingdom> pSide)
         {
             float s = 0f;
             for (int i = 0; i < pSide.Count; i++) s += PowerOf(pSide[i]);
             return s;
         }
 
-        private static Kingdom Strongest(List<Kingdom> pList)
+        internal static Kingdom Strongest(List<Kingdom> pList)
         {
             Kingdom best = null;
             float bestPow = -1f;
@@ -1136,14 +1302,14 @@ namespace ZongFaZhiExt.States
 
         /// <summary>战争某一方的存活成员（用 getAttackers/getDefenders：进行中=当前成员，已结束=历史成员；
         /// 列表为空时兜底用 getAllAttackers/getAllDefenders）。</summary>
-        private static List<Kingdom> Side(War w, bool pAttackers)
+        internal static List<Kingdom> Side(War w, bool pAttackers)
         {
             var list = RawSide(w, pAttackers, false);
             if (list.Count == 0) list = RawSide(w, pAttackers, true);
             return list;
         }
 
-        private static List<Kingdom> RawSide(War w, bool pAttackers, bool pAll)
+        internal static List<Kingdom> RawSide(War w, bool pAttackers, bool pAll)
         {
             var list = new List<Kingdom>();
             try
@@ -1166,7 +1332,7 @@ namespace ZongFaZhiExt.States
 
         // ═══════════ 和约读写 ═══════════
 
-        private static void WriteTruce(Kingdom a, Kingdom b, int pUntil)
+        internal static void WriteTruce(Kingdom a, Kingdom b, int pUntil)
         {
             if (a == null || b == null || ReferenceEquals(a, b) || a.data == null || b.data == null) return;
             try { a.data.set(KeyTruce + b.getID(), pUntil); } catch { }
@@ -1175,8 +1341,56 @@ namespace ZongFaZhiExt.States
 
         // ═══════════ 转账 ═══════════
 
+        /// <summary>可动用金（2026-12-18）= 国库 + 各城 gold 扣除每城留底。赔款/和议金按它评估，才「付得起」。</summary>
+        internal static int PayableOf(Kingdom k)
+        {
+            if (k == null) return 0;
+            int avail = GoldAvailable(k, GOLD_KEEP);
+            try { avail += EconomySystem.GetTreasury(k); } catch { }
+            return avail > 0 ? avail : 0;
+        }
+
+        /// <summary>赔款/和议金支付（2026-12-18）：先扣国库（转入对方国库），不足再抽各城（每城留底 10）。返回实付。</summary>
+        internal static int PayGold(Kingdom pFrom, Kingdom pTo, int pWant)
+        {
+            if (pFrom == null || pTo == null || ReferenceEquals(pFrom, pTo) || pWant <= 0) return 0;
+            int net = 0;    // 送达（扣损耗后）
+            int sent = 0;   // 发送方已付
+            int tr = 0;
+            try { tr = EconomySystem.GetTreasury(pFrom); } catch { tr = 0; }
+            int use = Math.Min(tr, pWant);
+            if (use > 0)
+            {
+                int took = 0;
+                try { took = EconomySystem.TakeTreasury(pFrom, use); } catch { took = 0; }
+                if (took > 0) { try { EconomySystem.AddTreasury(pTo, took); } catch { } sent += took; net += took; }
+            }
+            // 2026-12-18：国库直达部分也按距离损耗（从接收方扣回并销毁）
+            if (sent > 0)
+            {
+                int loss = 0;
+                try { loss = EconomySystem.GoldTransferLoss(pFrom, pTo, sent); } catch { loss = 0; }
+                if (loss > 0)
+                {
+                    int back = 0;
+                    try { back += EconomySystem.TakeTreasury(pTo, loss); } catch { }
+                    if (back < loss) { try { back += TakeGold(pTo, loss - back, 0); } catch { } }
+                    TransferLossGold += back;
+                    net -= back; if (net < 0) net = 0;
+                }
+            }
+            int rem = pWant - sent;   // 用「已发送」算剩余（损耗不减待付额）
+            if (rem > 0)
+            {
+                int sf;
+                int moved = TransferGold(pFrom, pTo, rem, GOLD_KEEP, out sf);
+                if (moved > 0) net += moved;
+            }
+            return net;
+        }
+
         /// <summary>从 pFrom 各城抽金（每城留 pKeepPerCity）→ pTo（首都优先，逐城试）。返回实际搬到的数量。</summary>
-        private static int TransferGold(Kingdom pFrom, Kingdom pTo, int pAmount, int pKeepPerCity, out int pShortfall)
+        internal static int TransferGold(Kingdom pFrom, Kingdom pTo, int pAmount, int pKeepPerCity, out int pShortfall)
         {
             pShortfall = 0;
             if (pFrom == null || pTo == null || ReferenceEquals(pFrom, pTo) || pAmount <= 0)
@@ -1228,6 +1442,23 @@ namespace ZongFaZhiExt.States
                 ExtLog.Debug("Money.TransferGold: " + e.Message);
             }
 
+            // 2026-12-18：钱转移的运输损耗（按两国首都距离；官道贯通 ×0.6；loss 从送达方扣回销毁）
+            if (moved > 0)
+            {
+                int loss = 0;
+                try { loss = EconomySystem.GoldTransferLoss(pFrom, pTo, moved); } catch { loss = 0; }
+                if (loss > 0)
+                {
+                    int back = 0;
+                    try { back += EconomySystem.TakeTreasury(pTo, loss); } catch { }
+                    if (back < loss) { try { back += TakeGold(pTo, loss - back, 0); } catch { } }
+                    TransferLossGold += back;
+                    moved -= back;
+                    if (moved < 0) moved = 0;
+                    if (moved < pAmount) pShortfall = pAmount - moved;
+                    return moved;
+                }
+            }
             if (moved < pAmount) pShortfall = pAmount - moved;
             return moved;
         }
@@ -1343,7 +1574,7 @@ namespace ZongFaZhiExt.States
 
         // ═══════════ 文言数字（≤999） ═══════════
 
-        private static string CnNum(int n)
+        internal static string CnNum(int n)
         {
             if (n <= 0) return "零";
             if (n > 999) n = 999;

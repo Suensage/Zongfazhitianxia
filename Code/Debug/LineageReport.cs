@@ -762,7 +762,8 @@ internal static class LineageReport
     internal static List<ReignEvent> ChronicleEventsFor(ReignRecord pRecord, int pCurrentYear)
     {
         List<ReignEvent> events = ReignEvent.SortedCopy(pRecord.events);
-        if (pRecord.reignEndYear > 0 && pRecord.endKind != ReignEndKind.Death)
+        // 2026-12-19：Captured（被掠失位）由失位当场写入的 ReignEvent「为X所掠，失王位」记述，不再补通用去位句。
+        if (pRecord.reignEndYear > 0 && pRecord.endKind != ReignEndKind.Death && pRecord.endKind != ReignEndKind.Captured)
         {
             int years = ChronicleText.ReignYears(pRecord.year, pRecord.reignEndYear);
             string leave = ChronicleText.DepartureSentence("王", pRecord.toId, pRecord.reignEndYear, pRecord.endKind == ReignEndKind.Deposed, pRecord.endKind);

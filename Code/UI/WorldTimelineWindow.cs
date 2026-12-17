@@ -1242,7 +1242,12 @@ namespace Chinese_Name.ui
 
             TimelineLane lane = _selectedLane;
             TimelineSegment seg = _selectedSegment;
-            _drTitle.text = UiTextFit.Truncate(lane.displayName, _drawerWidth - 62f, 19);
+            // 2026-12-21：点旧朝时，抽屉标题要显示「所选朝代」的朝名（不是该国现在的国号）；
+            //   只有选到当前朝（seg.current）才用现行国名 lane.displayName。
+            string selTitle = seg.current ? lane.displayName : seg.label;
+            if (string.IsNullOrEmpty(selTitle)) selTitle = seg.label;
+            if (string.IsNullOrEmpty(selTitle)) selTitle = lane.displayName;
+            _drTitle.text = UiTextFit.Truncate(selTitle, _drawerWidth - 62f, 19);
             string statusStr = lane.alive ? L("alive", "存续") : L("ended", "已亡");
             _drSub.text = UiTextFit.Truncate(statusStr + " · " + SpanRangeText(lane, seg), _drawerWidth - 30f, 12);
 
@@ -1355,7 +1360,9 @@ namespace Chinese_Name.ui
         private void OpenSelectedChronicle()
         {
             if (_selectedLane == null || SuppressClick) return;
-            ChronicleWindow.OpenHistory(_selectedLane.kingdomId, _window.Content);
+            // 2026-12-21：点旧朝后「展读本纪」也应按所选朝代打开（原先把 openPosition 丢了 → 总显示现在的朝）
+            int openPos = _selectedSegment != null ? _selectedSegment.openPosition : 0;
+            ChronicleWindow.OpenHistory(_selectedLane.kingdomId, _window.Content, DynastyScope.Current, openPos);
         }
 
         /// <summary>极短朝重叠选择：改用 UI 3.4 紧凑居中弹层 UiWindow.OpenModal + UiCompactRow。</summary>

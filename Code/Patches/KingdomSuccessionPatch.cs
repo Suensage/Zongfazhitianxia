@@ -89,6 +89,13 @@ public class KingdomSuccessionPatch : IPatch
     private static bool takeover_execute(Kingdom pKingdom)
     {
         if (pKingdom == null || pKingdom.data == null) return true;
+        // 2026-12-20：流寇不走宗法继承内核（会「无嗣代立」+把流寇改成「元朝」式朝号、触发叛乱判定）——
+        //   王位由 BanditSystem.EnsureKing 按「最强者」补；原版 checkKingdomChaos 也一并跳过。
+        if (ZongFaZhiExt.States.StateKindSystem.IsBandit(pKingdom))
+        {
+            try { ZongFaZhiExt.States.BanditSystem.EnsureKingNow(pKingdom); } catch { }
+            return false;
+        }
         if (SuccessionEffects.ActiveCoupInProgress(pKingdom) || LineageLedger.CoupOwnsVacancy(pKingdom) ||
             LineageLedger.MilitaryOwnsVacancy(pKingdom)) return false;
         if (pKingdom.data.timer_new_king > 0f) return true;

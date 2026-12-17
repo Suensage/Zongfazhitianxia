@@ -97,7 +97,11 @@ namespace ZongFaZhiExt.States
         // ★ 为什么需要：finishCapture 的 postfix 一直没生效（诊断中），年度兜底又在「同一帧城区列表还是脏的」
         //   情况下不稳定；改为在 setKingdom 时把「易主到商业国/殖民地」的城记下来，下一帧统一处理成殖民地。
         private static readonly List<City> _pendingCaptures = new List<City>();
+        /// <summary>2026-12-18：最近一次 CreateColony 失败的城（找不到合资格君主 / makeOwnKingdom 返回 null）→ 本轮不重试，避免反复拆城与刷屏。</summary>
+        private static long _lastFailCityId = -1L;
         private static readonly Dictionary<City, int> _pendingTries = new Dictionary<City, int>();
+        /// <summary>2026-12-18：和谈割城的一次性抑制 —— `joinAnotherKingdom` 走 setKingdom 时不要把「割来的城」当战利品再变成殖民地。</summary>
+        public static bool SuppressNextCapture;
         private static Kingdom _skOld;
         private static int _diagTickLogged = int.MinValue;
 
@@ -274,6 +278,7 @@ namespace ZongFaZhiExt.States
             {
                 Kingdom oldK = _skOld;
                 _skOld = null;
+                if (SuppressNextCapture) { SuppressNextCapture = false; return; }   // 2026-12-18：和谈割城 → 不进捕获队列
                 if (__instance == null || __instance.data == null) return;
                 if (oldK == null) return;                       // 新城市 / 读档：不算「易主」
 
@@ -344,7 +349,7 @@ namespace ZongFaZhiExt.States
                         if (made == null)
                         {
                             // 建殖民地失败（可能是帧内的管理器中锁定/时机问题）→ 下一帧重试
-                            if (tries < 30 && c.kingdom == owner)
+                            if (tries < 30 && c.kingdom == owner && _lastFailCityId != c.getID())
                             {
                                 _pendingTries[c] = tries;
                                 if (!_pendingCaptures.Contains(c)) _pendingCaptures.Add(c);
@@ -382,10 +387,24 @@ namespace ZongFaZhiExt.States
             if (owner == null) return null;
 
             string stage = "入口";
+            _lastFailCityId = -1L;
             try
             {
                 ExtLog.Info($"ColonyDiag: CreateColony 开始 —— 宗主国 [{pSuzerain.name}]，城 [{pCity.name}]（现属 [{owner.name}]），保留城 [{(pHome != null ? pHome.name : "null")}]");
-                // ① 迁走 X% 资源：X = min(保留城军队人数, 50) → 搬到宗主国保留城
+
+                // ① 先找「有开国资格」的君主（2026-12-18 修：与 KingdomFoundingPatch 同口径；找不到就不动城、不迁资源）
+                //    旧流程先迁资源再 makeOwnKingdom；若君主被开国门禁拦下（女性/非成年等），原版 makeOwnKingdom 已先把城
+                //    移出王国并撤掉城主 → 城被拆空成无主、且每帧重试、每年重试 → 223 年 NRE 风暴的根源。
+                stage = "找君主";
+                Actor founder = PickFounder(pCity);
+                if (founder == null)
+                {
+                    _lastFailCityId = pCity.getID();
+                    ExtLog.Warn($"Colony: [{pCity.name}] 找不到有开国资格的君主（成年男性等），跳过建殖民地（本轮不重试）");
+                    return null;
+                }
+
+                // ② 迁走 X% 资源：X = min(保留城军队人数, 50) → 搬到宗主国保留城
                 stage = "迁资源";
                 int army = 0;
                 if (pHome != null) { try { army = pHome.status != null ? pHome.status.warriors_current : 0; } catch { } }
@@ -393,17 +412,9 @@ namespace ZongFaZhiExt.States
                 int x = Math.Min(army, CommercialStateSystem.MAX_MIGRATE_PERCENT);
                 int moved = 0;
                 if (x > 0 && pHome != null) moved = CommercialStateSystem.MovePercentResources(pCity, pHome, x);
+                ExtLog.Info($"ColonyDiag: 阶段[迁资源] 完成（x={x}，moved={moved}）→ makeOwnKingdom");
 
-                // ② 新国家（原版「城市独立建国」）
-                stage = "找君主";
-                ExtLog.Info($"ColonyDiag: 阶段[迁资源] 完成（x={x}，moved={moved}）→ 找君主");
-                Actor founder = PickFounder(pCity);
-                if (founder == null)
-                {
-                    ExtLog.Warn($"Colony: [{pCity.name}] 找不到可当君主的居民，跳过建殖民地");
-                    return null;
-                }
-
+                // ③ 新国家（原版「城市独立建国」）
                 Kingdom nk = null;
                 stage = "makeOwnKingdom";
                 ExtLog.Info($"ColonyDiag: 阶段[找君主] 完成 founder=[{founder.name}]（leader={(pCity.leader != null ? pCity.leader.name : "null")}）→ makeOwnKingdom");
@@ -411,7 +422,8 @@ namespace ZongFaZhiExt.States
                 catch (Exception e) { ExtLog.Warn($"Colony: makeOwnKingdom 异常 [{e.GetType().Name}] {e.Message}"); }
                 if (nk == null)
                 {
-                    ExtLog.Warn($"Colony: makeOwnKingdom 返回 null（城 [{pCity.name}]，founder=[{founder.name}]）");
+                    _lastFailCityId = pCity.getID();
+                    ExtLog.Warn($"Colony: makeOwnKingdom 返回 null（城 [{pCity.name}]，founder=[{founder.name}]）→ 本轮不重试");
                     return null;
                 }
                 ExtLog.Info($"ColonyDiag: 阶段[makeOwnKingdom] 完成 → 新国 [{nk.name}]（id={nk.getID()}）");
@@ -498,8 +510,9 @@ namespace ZongFaZhiExt.States
                 try
                 {
                     string founderName = "";
-                    try { if (nk.king != null) founderName = nk.king.name; } catch { }
-                    ZongFaZhiExt.Chronicle.Ext1Chronicle.ColonyFounded(pSuzerain, nk, pCity, pFromConquest, founderName);
+                    long founderId = -1L;
+                    try { if (nk.king != null) { founderName = nk.king.name; if (nk.king.data != null) founderId = nk.king.getID(); } } catch { }
+                    ZongFaZhiExt.Chronicle.Ext1Chronicle.ColonyFounded(pSuzerain, nk, pCity, pFromConquest, founderName, founderId);
                 }
                 catch { }
 
@@ -517,13 +530,25 @@ namespace ZongFaZhiExt.States
             }
         }
 
+        /// <summary>开国资格（宗法制门禁口径：成年男性等；见 KingdomFoundingPatch / PatriarchalSystem.CanFoundKingdom）。</summary>
+        private static bool CanFound(Actor pActor)
+        {
+            try
+            {
+                if (pActor == null || pActor.data == null) return false;
+                return Chinese_Name.lineage.PatriarchalSystem.CanFoundKingdom(pActor);
+            }
+            catch { return true; }   // 拿不到口径时不挡（退回旧行为）
+        }
+
+        /// <summary>2026-12-18：只挑「有开国资格」的君主（原版 makeOwnKingdom 会先把城移出王国并撤城主，
+        /// 若被开国门禁拦下，城会变成无主空壳 → 所以必须先确认君主够格）。</summary>
         private static Actor PickFounder(City pCity)
         {
             Actor founder = null;
             try { founder = pCity.leader; } catch { }
-            if (founder != null && founder.isAlive()) return founder;
+            if (founder != null && founder.isAlive() && CanFound(founder)) return founder;
 
-            founder = null;
             try
             {
                 foreach (Actor a in pCity.getUnits())
@@ -531,6 +556,7 @@ namespace ZongFaZhiExt.States
                     if (a == null) continue;
                     try { if (a.asset != null && a.asset.is_boat) continue; } catch { }
                     if (!a.isAlive()) continue;
+                    if (!CanFound(a)) continue;
                     founder = a;
                     break;
                 }

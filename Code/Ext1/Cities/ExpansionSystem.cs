@@ -360,12 +360,15 @@ namespace ZongFaZhiExt.Cities
                 int avail = 0;
                 bool ok = false;
                 try { avail = MoneyDiplomacySystem.GoldAvailable(__0, StrongholdSystem.UPGRADE_GOLD_KEEP_PER_CITY); ok = true; } catch { }
-                if (ok && avail < StrongholdSystem.UPGRADE_GOLD_COST)
+                // 2026-12-18：据点扩张钱也支持「粮最多抵 90%」（与 TryUpgradeToCity 同口径；粮抵后仍需 ≥10% gold）
+                int foodAvail = 0;
+                try { foodAvail = MoneyDiplomacySystem.FoodCreditForFull(__0, StrongholdSystem.UPGRADE_GOLD_COST); } catch { foodAvail = 0; }
+                if (ok && avail + foodAvail < StrongholdSystem.UPGRADE_GOLD_COST)
                 {
                     __result.Clear();
                     PoorBlocked++;
                     if (PoorBlocked <= 5 || (PoorBlocked % 20) == 0)
-                        ExtLog.Info($"Expansion: [{__0.name}] 国库可拨 {avail} < {StrongholdSystem.UPGRADE_GOLD_COST} gold（据点扩张钱）→ 穷国不建据点，本次不扩张（累计 {PoorBlocked} 次）");
+                        ExtLog.Info($"Expansion: [{__0.name}] 国库可拨 {avail} + 粮抵最多 {foodAvail} < {StrongholdSystem.UPGRADE_GOLD_COST} gold（据点扩张钱；粮抵≤100%）→ 穷国不建据点，本次不扩张（累计 {PoorBlocked} 次）");
                 }
             }
             catch { }

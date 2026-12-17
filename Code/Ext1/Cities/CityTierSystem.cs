@@ -543,6 +543,8 @@ namespace ZongFaZhiExt.Cities
                     City c = cities[i];
                     if (c == null || c.data == null) continue;
                     try { if (c.isRekt()) continue; } catch { }
+                    // 2026-12-20：流寇营寨不计入城市档位统计
+                    try { if (ZongFaZhiExt.States.StateKindSystem.GetCityKind(c) == ZongFaZhiExt.States.StateKind.BanditCamp) continue; } catch { }
 
                     switch (CityNaturalization.GetTier(c))
                     {

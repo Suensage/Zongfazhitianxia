@@ -160,7 +160,7 @@ namespace ZongFaZhiExt.Patches
                 // ★ 每次进入都先检查世界是否切换（防止沿用上一个存档的缓存）
                 EnsureWorldConsistent("Tick");
 
-                // 年度任务错峰：phase 0 = 归化度/商业/殖民地；1 = 据点 + 国家性质；2 = 金钱外交；3 = 经济
+                // 年度任务错峰：phase 0 = 归化度/商业/殖民地；1 = 据点 + 国家性质；2 = 金钱外交；3 = 经济；4 = 联盟；5 = 官道网络
                 try
                 {
                     int py = Date.getCurrentYear();
@@ -214,6 +214,9 @@ namespace ZongFaZhiExt.Patches
                 PerfProbe.Run("RaidSystem.Tick", () => { ZongFaZhiExt.States.RaidSystem.Tick(); }, "劫掠推进失败 ");
                 PerfProbe.Run("RaidSystem.AnnualTick", () => { ZongFaZhiExt.States.RaidSystem.AnnualTick(); }, "劫掠年度评估失败 ");
 
+                // 流寇政权（2026-12-20）：年度 tick（起事/招募/粮/扎寨/继位/灭/建国）+ 劫掠超时轮询
+                PerfProbe.Run("BanditSystem.Tick", () => { ZongFaZhiExt.States.BanditSystem.Tick(); }, "流寇系统推进失败 ");
+
                 // 国家关系 7 态（好感度）：刷新状态与摘要
                 PerfProbe.Run("OpinionSystem.Tick", () => { ZongFaZhiExt.States.OpinionSystem.Tick(); }, "好感度刷新失败 ");
 
@@ -237,6 +240,12 @@ namespace ZongFaZhiExt.Patches
                     PerfProbe.Run("AllianceStability.Tick", () => { ZongFaZhiExt.States.AllianceStability.Tick(); }, "联盟稳定度结算失败 ");
                 }
 
+                // 官道网络（2026-12-17）：同国城际官道——年度配对/入队/贯通记录（在联盟之后，错峰 phase 5）
+                if (_annualPhase >= 5)
+                {
+                    PerfProbe.Run("RoadNetwork.AnnualTick", () => { ZongFaZhiExt.States.RoadNetworkSystem.AnnualTick(); }, "官道网络年度推进失败 ");
+                }
+
                 // 每帧推进耕地规划（内部按城 5 秒节流）
                 PerfProbe.Run("FarmPlotPlanner.Tick", () => { ZongFaZhiExt.Farms.FarmPlotPlanner.Tick(); }, "耕地规划失败 ");
 
@@ -245,6 +254,8 @@ namespace ZongFaZhiExt.Patches
 
                 // 每帧兜底：清理无主/无普通城的据点（2026-12-15）
                 PerfProbe.Run("StrongholdSystem.FrameTick", () => { ZongFaZhiExt.Cities.StrongholdSystem.FrameTick(); }, "据点兜底清理失败 ");
+                // 每帧兜底：无主空城清理（2026-12-19，105 年襄阳 无主城 NRE）
+                PerfProbe.Run("NeutralCityGuardSystem.FrameTick", () => { ZongFaZhiExt.Cities.NeutralCityGuardSystem.FrameTick(); }, "无主空城兜底清理失败 ");
 
                 // 军队跟随系统的年度清理
                 PerfProbe.Run("ArmyFollowSystem.AnnualCleanup", () => { ZongFaZhiExt.Armies.ArmyFollowSystem.AnnualCleanup(); }, "军队跟随清理失败 ");

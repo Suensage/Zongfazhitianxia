@@ -65,6 +65,8 @@ namespace ZongFaZhiExt.Farms
         internal sealed class Plot
         {
             public int x0, y0, w, h;
+            /// <summary>经济田（每 4 块取 1 块）：不种麦，种非麦作物（见 EconFarmSystem）。</summary>
+            public bool econ;
             public int Area { get { return w * h; } }
         }
 
@@ -73,6 +75,10 @@ namespace ZongFaZhiExt.Farms
         private static readonly Dictionary<long, HashSet<WorldTile>> _own = new Dictionary<long, HashSet<WorldTile>>();
         private static readonly Dictionary<long, int> _cursor = new Dictionary<long, int>();
         private static readonly Dictionary<long, bool> _rebuilt = new Dictionary<long, bool>();
+        // 2026-12-19：全部 own 格（供植被拦截快速判「这是田」——即使顶格被 revert 也能拦住）
+        private static readonly HashSet<WorldTile> _ownAll = new HashSet<WorldTile>();
+        // 2026-12-19：城 → 已尝试过「风车旁围田」的风车 id（每座风车只迁一次田）
+        private static readonly Dictionary<long, long> _wmSeeded = new Dictionary<long, long>();
 
         private static readonly HashSet<WorldTile> _tempBusy = new HashSet<WorldTile>();
         private static int _feedCalls;
@@ -84,8 +90,10 @@ namespace ZongFaZhiExt.Farms
         public static void Reset()
         {
             _plots.Clear(); _next.Clear(); _own.Clear(); _cursor.Clear(); _rebuilt.Clear();
+            _ownAll.Clear(); _wmSeeded.Clear();
             Created = Grown = TotalTiles = Cities = 0;
             _diagYear = int.MinValue;
+            try { EconFarmSystem.Reset(); } catch { }
         }
 
         // ═══════════ 主循环 ═══════════
@@ -112,6 +120,8 @@ namespace ZongFaZhiExt.Farms
                     City c = list[i];
                     if (c == null || c.data == null) continue;
                     try { if (c.isRekt()) continue; } catch { }
+                    // 2026-12-20：流寇营寨不种田（BanditCamp 城种跳过耕地规划）
+                    try { if (StateKindSystem.GetCityKind(c) == StateKind.BanditCamp) continue; } catch { }
 
                     Cities++;
 
@@ -121,6 +131,8 @@ namespace ZongFaZhiExt.Farms
 
                     Step(c);
                 }
+
+                try { EconFarmSystem.Tick(); } catch (Exception e) { ExtLog.Debug("EconFarm.Tick: " + e.Message); }
             }
             catch (Exception e)
             {
@@ -175,33 +187,63 @@ namespace ZongFaZhiExt.Farms
             // 2026-12-16 起农耕城也会因「人口×1.4」上限变化而裁剪。超过上限的部分铲掉（拆建筑 + 去顶层）。
             if (used > cap)
             {
-                int trimmed = TrimExcess(pCity, own, cap);
+                // 整块整块从队尾铲（保留前部 plot 的 econ 标记稳定；不整表重建，避免经济田集合每次裁剪都换一批）
+                int trimmed = TrimExcess(pCity, own, cap, plots);
                 if (trimmed > 0)
                 {
                     string trimLabel = cityKind == StateKind.Nomadic ? "游牧"
                                      : cityKind == StateKind.Commercial ? "商业"
                                      : cityKind == StateKind.Stronghold ? "据点" : "农耕";
                     ExtLog.Info($"FarmTrim: [{pCity.name}] {trimLabel}农田 {used} 格 > 上限 {cap}（面积上限+人口×{FARM_TILES_PER_WORKER}）→ 铲除 {trimmed} 格");
-                    plots.Clear();
-                    own.Clear();
-                    _rebuilt[pCity.getID()] = false;   // 下一轮从剩余耕地重建矩形
                 }
                 return;
             }
 
-            // ① 扩张已有田
-            for (int i = 0; i < plots.Count && used < cap; i++)
+            // ① 扩张已有田（2026-12-19：有风车时先长风车旁的田）
+            Building wm = FindWindmill(pCity);
+            List<int> growOrder = WindmillFirstOrder(plots, wm);
+            for (int oi = 0; oi < growOrder.Count && used < cap; oi++)
             {
-                Plot p = plots[i];
+                Plot p = plots[growOrder[oi]];
                 int before = p.Area;
                 if (TryGrow(pCity, p, plots, own, cap - used))
                     used += p.Area - before;
             }
 
-            // ② 新建一块
+            // ② 新建一块（有风车 → TryCreate 里优先贴在风车 9 格内）
             if (used < cap) TryCreate(pCity, plots, own, cap - used);
 
-            // ③ 统计
+            // ③ 2026-12-19：风车周围必须有田。
+            //    城有风车但 9 格内田不足 9 格：有额度时 ② 已贴风车新开；已满额（used>=cap）时
+            //    迁一块离风车最远的田到风车旁（每座风车只试一次，_wmSeeded 记风车 id）。
+            if (wm != null)
+            {
+                long wmid = -1L; try { wmid = wm.getID(); } catch { }
+                long done;
+                bool tried = _wmSeeded.TryGetValue(pCity.getID(), out done) && done == wmid;
+                if (!tried)
+                {
+                    _wmSeeded[pCity.getID()] = wmid;
+                    if (NearWindmillTiles(own, wm) < 9 && used >= cap)
+                    {
+                        int farIdx = FarthestPlotIndex(plots, wm);
+                        if (farIdx >= 0 && farIdx < plots.Count)
+                        {
+                            Plot far = plots[farIdx];
+                            int area = far.Area;
+                            RemovePlot(own, far);
+                            plots.RemoveAt(farIdx);
+                            bool made = TryCreateNearWindmill(pCity, plots, own);
+                            int sumNow = 0; for (int i = 0; i < plots.Count; i++) sumNow += plots[i].Area;
+                            used = sumNow;
+                            if (made)
+                                ExtLog.Info($"WindmillFarm: [{pCity.name}] 风车旁无田 → 迁走一块远离风车的田（{area} 格），在风车旁新开一块");
+                        }
+                    }
+                }
+            }
+
+            // ④ 统计
             int sum = 0;
             for (int i = 0; i < plots.Count; i++) sum += plots[i].Area;
             TotalTiles += sum;
@@ -272,7 +314,7 @@ namespace ZongFaZhiExt.Farms
                 List<City> list = World.world.cities.list;
                 if (list == null) return;
 
-                int cities = 0, farms = 0, grown = 0, herd = 0, herdCities = 0;
+                int cities = 0, farms = 0, crops = 0, grown = 0, herd = 0, herdCities = 0;
                 string maxFarmCity = "", maxGrownCity = "", maxHerdCity = "";
                 int maxFarm = -1, maxGrown = -1, maxHerd = -1;
 
@@ -287,17 +329,19 @@ namespace ZongFaZhiExt.Farms
                     int f = _own.TryGetValue(c.getID(), out own) ? own.Count : 0;
                     int g = 0;
                     try { if (c.calculated_grown_wheat != null) g = c.calculated_grown_wheat.Count; } catch { }
+                    int cr = 0;
+                    try { if (c.calculated_crops != null) cr = c.calculated_crops.Count; } catch { }
                     int h = 0;
                     try { h = LivestockSystem.CountLivestockForCity(c); } catch { }
 
-                    farms += f; grown += g; herd += h;
+                    farms += f; crops += cr; grown += g; herd += h;
                     if (h > 0) herdCities++;
                     if (f > maxFarm) { maxFarm = f; maxFarmCity = c.name; }
                     if (g > maxGrown) { maxGrown = g; maxGrownCity = c.name; }
                     if (h > maxHerd) { maxHerd = h; maxHerdCity = c.name; }
                 }
 
-                ExtLog.Info($"FoodDiag: {year} 年 城 {cities} | 田 {farms} 格（最多 [{maxFarmCity}] {maxFarm}）| 成熟未收 {grown} 格（最多 [{maxGrownCity}] {maxGrown}）| 牲畜 {herd} 头（有畜城 {herdCities}；最多 [{maxHerdCity}] {maxHerd}）");
+                ExtLog.Info($"FoodDiag: {year} 年 城 {cities} | 田 {farms} 格（最多 [{maxFarmCity}] {maxFarm}）| 作物 {crops} 格 | 成熟未收 {grown} 格（最多 [{maxGrownCity}] {maxGrown}）| 牲畜 {herd} 头（有畜城 {herdCities}；最多 [{maxHerdCity}] {maxHerd}）| 适种加成 {EconFarmSystem.AffinityBonus}、矿城加成 {EconFarmSystem.MiningBonus} | 列传事迹 {ZongFaZhiExt.Chronicle.Ext1Chronicle.DeedsRecorded} 条");
             }
             catch { }
         }
@@ -333,53 +377,55 @@ namespace ZongFaZhiExt.Farms
         ///   有小麦建筑 → startDestroyBuilding()
         ///   MapAction.decreaseTile(tile, false, "flash")  → 去掉顶层 field，露出原地形
         /// </summary>
-        private static int TrimExcess(City pCity, HashSet<WorldTile> pOwn, int pCap)
+        private static int TrimExcess(City pCity, HashSet<WorldTile> pOwn, int pCap, List<Plot> pPlots)
         {
             int removed = 0;
 
             try
             {
-                List<TileZone> zones = pCity.zones;
-                if (zones == null) return 0;
+                if (pPlots == null || pPlots.Count == 0) return 0;
 
-                var fields = new List<WorldTile>();
-
-                for (int zi = 0; zi < zones.Count; zi++)
-                {
-                    TileZone z = zones[zi];
-                    if (z == null || z.tiles == null) continue;
-
-                    WorldTile[] tiles = z.tiles;
-                    for (int ti = 0; ti < tiles.Length; ti++)
-                    {
-                        WorldTile t = tiles[ti];
-                        if (t == null) continue;
-
-                        TileTypeBase ty = t.Type;
-                        if (ty != null && ty.farm_field) fields.Add(t);
-                    }
-                }
-
-                int over = fields.Count - pCap;
+                int total = 0;
+                for (int i = 0; i < pPlots.Count; i++) total += pPlots[i].Area;
+                int over = total - pCap;
                 if (over <= 0) return 0;
 
-                // 从后往前铲，保留前面的
-                for (int i = fields.Count - 1; i >= 0 && removed < over; i--)
-                {
-                    WorldTile t = fields[i];
+                WorldTile[,] map = World.world != null ? World.world.tiles_map : null;
+                if (map == null) return 0;
+                int mw = map.GetLength(0), mh = map.GetLength(1);
 
-                    try
-                    {
-                        if (t.hasBuilding())
+                // 从队尾整块铲：不重建 plots/own → 存活 plot 的 econ 标记不变（经济田不会每次裁剪都换一批）
+                while (over > 0 && pPlots.Count > 0)
+                {
+                    Plot p = pPlots[pPlots.Count - 1];
+                    pPlots.RemoveAt(pPlots.Count - 1);
+
+                    for (int x = p.x0; x < p.x0 + p.w; x++)
+                        for (int y = p.y0; y < p.y0 + p.h; y++)
                         {
-                            try { t.building.startDestroyBuilding(); } catch { }
+                            if (x < 0 || y < 0 || x >= mw || y >= mh) continue;
+                            WorldTile t = map[x, y];
+                            if (t == null) continue;
+
+                            try
+                            {
+                                if (t.hasBuilding())
+                                {
+                                    try { EconFarmSystem.ForgetField(t); } catch { }   // 先忘掉经济作物登记，让建筑能正常拆
+                                    try { t.building.startDestroyBuilding(); } catch { }
+                                }
+                                if (t.Type != null && t.Type.farm_field)
+                                {
+                                    MapAction.decreaseTile(t, false, "flash");
+                                    removed++;
+                                }
+                                if (pOwn != null) pOwn.Remove(t);
+                                _ownAll.Remove(t);
+                            }
+                            catch { }
                         }
 
-                        MapAction.decreaseTile(t, false, "flash");
-                        pOwn.Remove(t);
-                        removed++;
-                    }
-                    catch { }
+                    over -= p.Area;
                 }
             }
             catch (Exception e)
@@ -473,13 +519,16 @@ namespace ZongFaZhiExt.Farms
             {
                 int x = pVertical ? pX : pX + i;
                 int y = pVertical ? pY + i : pY;
-                if (MakeFarm(pCity, map[x, y], own)) grown++;
+                if (MakeFarm(pCity, map[x, y], own, p.econ)) grown++;
             }
 
             if (grown == 0) return false;
 
-            if (pVertical) p.h += 1;
-            else p.w += 1;
+            // 2026-12-18 修：竖直边 = 新增一列 → 宽+1；水平边 = 新增一行 → 高+1。
+            // （原来写反：竖直边 h+1、水平边 w+1 → 矩形与实际田格错位 → 实际田格落到 plot 外
+            //   被农夫当普通田种麦 / rect 内混入未造格 → 清理经济田上的麦子 反复）
+            if (pVertical) p.w += 1;
+            else p.h += 1;
 
             Grown++;
             return true;
@@ -498,6 +547,9 @@ namespace ZongFaZhiExt.Farms
 
                 List<TileZone> zones = pCity.zones;
                 if (zones == null || zones.Count == 0) return false;
+
+                // 2026-12-19：有风车 → 先贴着风车 9 格内找地（风车周围要有农田）
+                if (TryCreateNearWindmill(pCity, plots, own)) return true;
 
                 long id = pCity.getID();
                 int cursor;
@@ -559,14 +611,18 @@ namespace ZongFaZhiExt.Farms
                 for (int dy = 0; dy < MIN_SIDE; dy++)
                     if (!IsUsable(pCity, pMap[pX + dx, pY + dy], plots, own)) return false;
 
+            // 经济田：农耕/游牧 每 4 块取 1 块；商业城/据点 每 2 块取 1 块（一半）
+            int econEvery = EconFarmSystem.EconEveryFor(pCity);
+            bool econ = (plots.Count % econEvery == econEvery - 1);
+
             int made = 0;
             for (int dx = 0; dx < MIN_SIDE; dx++)
                 for (int dy = 0; dy < MIN_SIDE; dy++)
-                    if (MakeFarm(pCity, pMap[pX + dx, pY + dy], own)) made++;
+                    if (MakeFarm(pCity, pMap[pX + dx, pY + dy], own, econ)) made++;
 
             if (made == 0) return false;
 
-            plots.Add(new Plot { x0 = pX, y0 = pY, w = MIN_SIDE, h = MIN_SIDE });
+            plots.Add(new Plot { x0 = pX, y0 = pY, w = MIN_SIDE, h = MIN_SIDE, econ = econ });
             Created++;
             return true;
         }
@@ -604,7 +660,9 @@ namespace ZongFaZhiExt.Farms
                 TileTypeBase type = pTile.Type;
                 if (type == null) return false;
 
-                if (type.farm_field) return true;          // 已是耕地，直接接管
+                // 已是耕地：只接管「空格」；带建筑的（原版麦田/带野植被的田）不吞
+                // （否则新田会把原版风车麦田/野植被格吸进来 → 经济田反复清麦/清野草）
+                if (type.farm_field) return !pTile.hasBuilding();
                 if (!type.can_be_farm) return false;       // 不可耕地形
                 if (pTile.hasBuilding()) return false;     // 有建筑，让开
 
@@ -616,7 +674,7 @@ namespace ZongFaZhiExt.Farms
         // ═══════════ 造田 ═══════════
 
         /// <summary>把一格变成耕地并种上小麦。</summary>
-        private static bool MakeFarm(City pCity, WorldTile pTile, HashSet<WorldTile> pOwn)
+        private static bool MakeFarm(City pCity, WorldTile pTile, HashSet<WorldTile> pOwn, bool pEcon = false)
         {
             if (pTile == null) return false;
 
@@ -634,13 +692,26 @@ namespace ZongFaZhiExt.Farms
                 {
                     if (!pTile.hasBuilding() && World.world != null && World.world.buildings != null)
                     {
-                        Building b = World.world.buildings.addBuilding("wheat", pTile, false, false, BuildPlacingType.New);
-                        changed = true;
-
-                        if (_plantLogs < 6)
+                        if (pEcon)
                         {
-                            _plantLogs++;
-                            ExtLog.Info($"FarmPlant: [{pCity.name}] ({pTile.x},{pTile.y}) addBuilding → {(b != null ? "ok" : "null")}");
+                            // 经济田：只铺耕地，不种麦 —— 由采集工按「产物最贵」种经济作物
+                            changed = true;
+                            if (_plantLogs < 6)
+                            {
+                                _plantLogs++;
+                                ExtLog.Info($"FarmPlant: [{pCity.name}] ({pTile.x},{pTile.y}) 经济田（待采集工种植）");
+                            }
+                        }
+                        else
+                        {
+                            Building b = World.world.buildings.addBuilding("wheat", pTile, false, false, BuildPlacingType.New);
+                            changed = true;
+
+                            if (_plantLogs < 6)
+                            {
+                                _plantLogs++;
+                                ExtLog.Info($"FarmPlant: [{pCity.name}] ({pTile.x},{pTile.y}) addBuilding → {(b != null ? "ok" : "null")}");
+                            }
                         }
                     }
                 }
@@ -654,6 +725,7 @@ namespace ZongFaZhiExt.Farms
                 }
 
                 if (pOwn != null) pOwn.Add(pTile);
+                _ownAll.Add(pTile);
 
                 // ★ 造田当场就登记白名单。
                 //
@@ -725,9 +797,19 @@ namespace ZongFaZhiExt.Farms
                     catch { }
                 }
 
-                // 诊断（每城前几次打印）
+                // ★ 关键：ObjectContainer.Add 只写进 _to_add；get_Count / GetEnumerator 只看 _hashSet。
+                //   CityBehCheckFarms.check 每帧开头会 Clear（连 _to_add 一起清）→ 不主动 checkAddRemove 的话
+                //   我们塞进 crops / grown 的格子永远进不了 _hashSet：
+                //     · BehFindWheat 直接遍历 calculated_grown_wheat（看 _hashSet）→ 找不到成熟麦 → 光种不收
+                //     · FoodDiag 的「成熟未收」也恒为 0
+                //   这里 Add 完立刻 checkAddRemove，把 _to_add 并进 _hashSet（hashSet 空时是 O(1) 交换）。
+                try { box.checkAddRemove(); } catch { }
+                try { if (crops != null) crops.checkAddRemove(); } catch { }
+                try { if (grown != null) grown.checkAddRemove(); } catch { }
+
+                // 诊断（前几次打印；此时 Count 已是 _hashSet 里的真实数）
                 _feedCalls++;
-                if (_feedCalls <= 8)
+                if (_feedCalls <= 12)
                 {
                     int cropN = crops != null ? crops.Count : 0;
                     int grownN = grown != null ? grown.Count : 0;
@@ -771,6 +853,11 @@ namespace ZongFaZhiExt.Farms
                         if (grown != null) grown.Add(pTile);
                     }
                 }
+
+                // 立刻并进 _hashSet（理由同 FeedWhitelist）
+                try { if (box != null) box.checkAddRemove(); } catch { }
+                try { if (pCity.calculated_crops != null) pCity.calculated_crops.checkAddRemove(); } catch { }
+                try { if (pCity.calculated_grown_wheat != null) pCity.calculated_grown_wheat.checkAddRemove(); } catch { }
             }
             catch { }
         }
@@ -807,6 +894,7 @@ namespace ZongFaZhiExt.Farms
                         if (type == null || !type.farm_field) continue;
                         grid.Add(t);
                         own.Add(t);
+                        _ownAll.Add(t);
                     }
                 }
 
@@ -850,6 +938,12 @@ namespace ZongFaZhiExt.Farms
 
                     plots.Add(new Plot { x0 = x0, y0 = y0, w = w, h = h });
                 }
+
+                // 经济田：按 x0,y0 排序后取（保证读档重建后一致）；农耕/游牧每 4 块 1 块，商业城/据点每 2 块 1 块
+                int econEvery2 = EconFarmSystem.EconEveryFor(pCity);
+                plots.Sort((a, b) => a.x0 != b.x0 ? a.x0.CompareTo(b.x0) : a.y0.CompareTo(b.y0));
+                for (int i = 0; i < plots.Count; i++)
+                    plots[i].econ = (i % econEvery2 == econEvery2 - 1);
             }
             catch (Exception e)
             {
@@ -873,6 +967,170 @@ namespace ZongFaZhiExt.Farms
                 return map[pX, pY];
             }
             catch { return null; }
+        }
+
+        // ═══════════ 风车围田（2026-12-19）═══════════
+
+        private static Building FindWindmill(City pCity)
+        {
+            try
+            {
+                var bs = pCity.buildings;
+                if (bs == null) return null;
+                for (int i = 0; i < bs.Count; i++)
+                {
+                    Building b = bs[i];
+                    if (b == null || b.asset == null || b.data == null) continue;
+                    if (b.asset.type == "type_windmill") return b;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool WindmillCenter(Building pWm, out int px, out int py)
+        {
+            px = py = 0;
+            try
+            {
+                WorldTile t = pWm.current_tile;
+                if (t != null) { px = t.x; py = t.y; return true; }
+            }
+            catch { }
+            return false;
+        }
+
+        private static int NearWindmillTiles(HashSet<WorldTile> pOwn, Building pWm)
+        {
+            int wx, wy;
+            if (pOwn == null || !WindmillCenter(pWm, out wx, out wy)) return 0;
+            int n = 0;
+            foreach (WorldTile t in pOwn)
+            {
+                if (t == null) continue;
+                if (Math.Abs(t.x - wx) <= 9 && Math.Abs(t.y - wy) <= 9) n++;
+            }
+            return n;
+        }
+
+        private static bool PlotNearWindmill(Plot p, int wx, int wy)
+        {
+            return p != null && p.x0 <= wx + 9 && p.x0 + p.w - 1 >= wx - 9
+                && p.y0 <= wy + 9 && p.y0 + p.h - 1 >= wy - 9;
+        }
+
+        private static List<int> WindmillFirstOrder(List<Plot> pPlots, Building pWm)
+        {
+            List<int> order = new List<int>();
+            for (int i = 0; i < pPlots.Count; i++) order.Add(i);
+            int wx, wy;
+            if (pWm != null && WindmillCenter(pWm, out wx, out wy))
+                order.Sort((a, b) =>
+                {
+                    bool na = PlotNearWindmill(pPlots[a], wx, wy);
+                    bool nb = PlotNearWindmill(pPlots[b], wx, wy);
+                    if (na != nb) return na ? -1 : 1;
+                    return a.CompareTo(b);
+                });
+            return order;
+        }
+
+        private static int FarthestPlotIndex(List<Plot> pPlots, Building pWm)
+        {
+            int wx, wy;
+            if (!WindmillCenter(pWm, out wx, out wy)) return -1;
+            int best = -1, bestD = -1;
+            for (int i = 0; i < pPlots.Count; i++)
+            {
+                Plot p = pPlots[i];
+                if (p == null) continue;
+                if (PlotNearWindmill(p, wx, wy)) continue;   // 风车旁的田不动
+                int cx = p.x0 + p.w / 2, cy = p.y0 + p.h / 2;
+                int d = Math.Abs(cx - wx) + Math.Abs(cy - wy);
+                if (d > bestD) { bestD = d; best = i; }
+            }
+            return best;
+        }
+
+        /// <summary>拆掉一块田（逐个建筑拆 + 去 field 顶层 + 从 own 摘掉）。</summary>
+        private static void RemovePlot(HashSet<WorldTile> pOwn, Plot p)
+        {
+            try
+            {
+                WorldTile[,] map = World.world != null ? World.world.tiles_map : null;
+                if (map == null || p == null) return;
+                int mw = map.GetLength(0), mh = map.GetLength(1);
+                for (int x = p.x0; x < p.x0 + p.w; x++)
+                    for (int y = p.y0; y < p.y0 + p.h; y++)
+                    {
+                        if (x < 0 || y < 0 || x >= mw || y >= mh) continue;
+                        WorldTile t = map[x, y];
+                        if (t == null) continue;
+                        try
+                        {
+                            if (t.hasBuilding())
+                            {
+                                try { EconFarmSystem.ForgetField(t); } catch { }
+                                try { t.building.startDestroyBuilding(); } catch { }
+                            }
+                            if (t.Type != null && t.Type.farm_field) MapAction.decreaseTile(t, false, "flash");
+                            if (pOwn != null) pOwn.Remove(t);
+                            _ownAll.Remove(t);
+                        }
+                        catch { }
+                    }
+            }
+            catch (Exception e) { ExtLog.Debug("FarmPlot.RemovePlot: " + e.Message); }
+        }
+
+        /// <summary>在风车 9 格内找一块 3×3（整块都在 9 格内，离风车近的优先）新建。2026-12-19。</summary>
+        private static bool TryCreateNearWindmill(City pCity, List<Plot> pPlots, HashSet<WorldTile> pOwn)
+        {
+            try
+            {
+                WorldTile[,] map = World.world != null ? World.world.tiles_map : null;
+                if (map == null || pCity == null) return false;
+                var bs = pCity.buildings;
+                if (bs == null) return false;
+                int mapW = map.GetLength(0), mapH = map.GetLength(1);
+                for (int bi = 0; bi < bs.Count; bi++)
+                {
+                    Building b = bs[bi];
+                    if (b == null || b.asset == null || b.data == null) continue;
+                    if (b.asset.type != "type_windmill") continue;
+                    int wx, wy;
+                    if (!WindmillCenter(b, out wx, out wy)) continue;
+
+                    int x0min = wx - 9, x0max = wx + 9 - (MIN_SIDE - 1);
+                    int y0min = wy - 9, y0max = wy + 9 - (MIN_SIDE - 1);
+                    if (x0min < 0) x0min = 0;
+                    if (y0min < 0) y0min = 0;
+                    if (x0max > mapW - MIN_SIDE) x0max = mapW - MIN_SIDE;
+                    if (y0max > mapH - MIN_SIDE) y0max = mapH - MIN_SIDE;
+                    if (x0max < x0min || y0max < y0min) continue;
+
+                    List<int[]> cand = new List<int[]>();
+                    for (int x0 = x0min; x0 <= x0max; x0++)
+                        for (int y0 = y0min; y0 <= y0max; y0++)
+                        {
+                            int cx = x0 + MIN_SIDE / 2, cy = y0 + MIN_SIDE / 2;
+                            cand.Add(new int[] { x0, y0, Math.Abs(cx - wx) + Math.Abs(cy - wy) });
+                        }
+                    cand.Sort((u, v) => u[2] != v[2] ? u[2].CompareTo(v[2])
+                        : (u[1] != v[1] ? u[1].CompareTo(v[1]) : u[0].CompareTo(v[0])));
+                    for (int i = 0; i < cand.Count; i++)
+                        if (TryPlaceSquare(map, pCity, cand[i][0], cand[i][1], pPlots, pOwn)) return true;
+                }
+            }
+            catch (Exception e) { ExtLog.Debug("FarmPlot.TryCreateNearWindmill: " + e.Message); }
+            return false;
+        }
+
+        /// <summary>2026-12-19：该格是否属于任一城的田（own）——植被不得落在上面（即便顶格暂时不是 farm_field）。</summary>
+        internal static bool IsOwnTile(WorldTile pTile)
+        {
+            if (pTile == null) return false;
+            return _ownAll.Contains(pTile);
         }
 
         // ═══════════ 容器 ═══════════
@@ -902,6 +1160,41 @@ namespace ZongFaZhiExt.Farms
         }
 
         /// <summary>统计信息（调试用）。</summary>
+        // ═══════════ 经济田辅助（供 EconFarmSystem 调用）═══════════
+
+        internal static List<Plot> GetPlotsInternal(City pCity)
+        {
+            return GetPlots(pCity);
+        }
+
+        internal static HashSet<WorldTile> GetOwnInternal(City pCity)
+        {
+            return GetOwn(pCity);
+        }
+
+        /// <summary>该格是否属于本城的「经济田」矩形（我们田里每 4 块 1 块）。</summary>
+        internal static bool IsEconTile(City pCity, WorldTile pTile)
+        {
+            return FindEconPlot(pCity, pTile) != null;
+        }
+
+        internal static Plot FindEconPlot(City pCity, WorldTile pTile)
+        {
+            if (pCity == null || pTile == null) return null;
+            try
+            {
+                List<Plot> plots = GetPlots(pCity);
+                for (int i = 0; i < plots.Count; i++)
+                {
+                    Plot p = plots[i];
+                    if (!p.econ) continue;
+                    if (pTile.x >= p.x0 && pTile.x < p.x0 + p.w && pTile.y >= p.y0 && pTile.y < p.y0 + p.h) return p;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         public static string Stat()
         {
             int plots = 0;

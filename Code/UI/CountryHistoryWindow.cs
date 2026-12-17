@@ -154,6 +154,10 @@ namespace Chinese_Name.ui
             if (_column == null || _window == null) return;
             UiKit.ApplyFont(_window.Frame);
 
+            Kingdom banditKingdom = null;
+            try { banditKingdom = World.world != null && World.world.kingdoms != null ? World.world.kingdoms.get(_kingdomId) : null; } catch { }
+            bool banditHideShrines = banditKingdom != null && ZongFaZhiExt.States.StateKindSystem.IsBandit(banditKingdom);
+
             int[] details;
             Dictionary<int, int> polityJumps;
             string sourceText = ChronicleExport.BuildCountryHistory(_kingdomId, false, _polityIndex,
@@ -207,6 +211,13 @@ namespace Chinese_Name.ui
             SetTools(polities.Count, index);
             RebuildNavigation();
             LayoutHead(polities.Count);
+            // 2026-12-20：流寇只废除「太庙」「凌烟阁」入口（本纪/国史/数据照常）；建国后 IsBandit=false → 恢复
+            try
+            {
+                if (_templeBtn != null && _templeBtn.rect != null) _templeBtn.rect.gameObject.SetActive(!banditHideShrines);
+                if (_lingyanBtn != null && _lingyanBtn.rect != null) _lingyanBtn.rect.gameObject.SetActive(!banditHideShrines);
+            }
+            catch { }
 
             UiKit.Clear(_column);
             _sectionRows.Clear();
@@ -279,6 +290,56 @@ namespace Chinese_Name.ui
                 || !string.IsNullOrEmpty(pReport.lastName)
                 || !string.IsNullOrEmpty(pReport.firstName)
                 || pReport.events.Count > 0;
+        }
+
+        /// <summary>2026-12-20：流寇的「国史」= 《XX》实录（同 ChronicleVolumes.BuildAnnals 流寇分支）。</summary>
+        private void RenderBanditAnnals(Kingdom pKingdom, bool pResetScroll)
+        {
+            _sections.Clear();
+            _sectionRows.Clear();
+            _showData = false;
+
+            string name = pKingdom != null && !string.IsNullOrEmpty(pKingdom.name) ? pKingdom.name : string.Empty;
+            string title = (string.IsNullOrEmpty(name) ? string.Empty : name + " · ") + UiKit.Localize("cn_country_history_title", "国史");
+            _window.SetTitle(title);
+            string sub = "流寇 · 无朝无氏";
+            _window.SetSubtitle(sub);
+            _polityText.text = string.IsNullOrEmpty(name) ? sub : name + " · " + sub;
+            _polityText.gameObject.SetActive(true);
+            _penAvailable = false;
+            _penDynasty = -1;
+            _pen.rect.gameObject.SetActive(false);
+            SetTools(0, 0);
+            _prevBtn.rect.gameObject.SetActive(false);
+            _nextBtn.rect.gameObject.SetActive(false);
+            _templeBtn.rect.gameObject.SetActive(false);
+            _lingyanBtn.rect.gameObject.SetActive(false);
+            _dataBtn.rect.gameObject.SetActive(false);
+            _exportBtn.rect.gameObject.SetActive(false);   // 2026-12-20：流寇不走宗法国史导出（无朝表可导）
+            _secBar.gameObject.SetActive(false);
+            LayoutHead(0);
+
+            UiKit.Clear(_column);
+            _sectionRows.Clear();
+            float width = _scroll.ListWidth - 4f;
+
+            string book = ChronicleVolumes.BuildAnnals(_kingdomId, DynastyScope.All, 0);
+            string[] lines = (book ?? string.Empty).Split('\n');
+            bool first = true;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = (lines[i] ?? string.Empty).TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string trimmed = line.Trim();
+                bool heading = first || trimmed.StartsWith("《");
+                first = false;
+                AddParagraph(trimmed, width, heading, 0);
+            }
+
+            UiKit.ApplyFont(_window.Frame);
+            Canvas.ForceUpdateCanvases();
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_scroll.content);
+            if (pResetScroll) _scroll.ResetToTop();
         }
 
         private void AddOverviewCard(CountryHistoryReport pReport, float pWidth)

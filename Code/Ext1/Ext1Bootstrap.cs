@@ -142,6 +142,18 @@ namespace ZongFaZhiExt
                     ZongFaZhiExt.Armies.ArmyFollowSystem.Install(_harmony);
                 });
 
+                // 2026-12-21：旁路军（一城多军）—— 招安的功能底座，先把旁路走通
+                SafeCall("旁路军", delegate
+                {
+                    ZongFaZhiExt.Armies.AuxArmySystem.Install(_harmony);
+                });
+
+                // 2026-12-22：中央军（仅农耕国；直属于国家的常备军，复用旁路）
+                SafeCall("中央军", delegate
+                {
+                    ZongFaZhiExt.Armies.CentralArmySystem.Install(_harmony);
+                });
+
                 // 需求9：忠诚度提示框显示自定义构成
                 SafeCall("忠诚度提示", delegate
                 {
@@ -169,6 +181,8 @@ namespace ZongFaZhiExt
                     ZongFaZhiExt.States.RaidSystem.Reset();
                     ZongFaZhiExt.States.RaidPatch.Install(_harmony);
                     ZongFaZhiExt.States.RaidBrush.Reset();
+                    ZongFaZhiExt.States.BanditSystem.Reset();
+                    ZongFaZhiExt.States.BanditSystem.Install(_harmony);
                     ZongFaZhiExt.States.FastForward.Reset();
                     ZongFaZhiExt.States.AllianceStability.Reset();
                     ZongFaZhiExt.States.DeadKingdomGuard.Reset();
@@ -179,6 +193,8 @@ namespace ZongFaZhiExt
                 SafeCall("经济系统", delegate
                 {
                     ZongFaZhiExt.Economy.EconomySystem.Reset();
+                    ZongFaZhiExt.Economy.ProductionSystem.Reset();
+                    ZongFaZhiExt.Economy.ProductionSystem.Install(_harmony);
                 });
 
                 // 需求20：商业城市 / 商业国家（希腊城邦式）
@@ -197,11 +213,25 @@ namespace ZongFaZhiExt
                     ZongFaZhiExt.States.ColonySystem.Install(_harmony);
                 });
 
+                // 异常城主 / 造船 / 营建 防护（2026-12-18：223 年 NRE 风暴后补；城主资产不合格 → 撤换/跳过，不再刷 NRE）
+                SafeCall("异常城主守卫", delegate
+                {
+                    ZongFaZhiExt.Cities.LeaderGuardSystem.Reset();
+                    ZongFaZhiExt.Cities.LeaderGuardSystem.Install(_harmony);
+                });
+
                 // 需求22：据点（新城市大类）
                 SafeCall("据点", delegate
                 {
                     ZongFaZhiExt.Cities.StrongholdSystem.Reset();
                     ZongFaZhiExt.Cities.StrongholdSystem.Install(_harmony);
+                });
+
+                // 官道网络（2026-12-17）：同国城际官道 + 路网保护 + 修路工 2 名/城 + 官道入史
+                SafeCall("官道网络", delegate
+                {
+                    ZongFaZhiExt.States.RoadNetworkSystem.Reset();
+                    ZongFaZhiExt.States.RoadNetworkSystem.Install(_harmony);
                 });
 
                 // 需求22 追加：王国扩张加速（决策冷却 60→40 秒；据点不堵扩张 / 不作扩张源）
@@ -214,8 +244,36 @@ namespace ZongFaZhiExt
                 // 需求23：金钱外交与战争财政（赔款/求和/盟友援助/赠礼/军费）
                 SafeCall("金钱外交", delegate
                 {
+                    ZongFaZhiExt.States.WarAmbitionSystem.Reset();
                     ZongFaZhiExt.States.MoneyDiplomacySystem.Reset();
                     ZongFaZhiExt.States.MoneyDiplomacySystem.Install(_harmony);
+                });
+
+                // 和谈与战果（2026-12-18；P0-1/2/3：借外交大修 PeaceTalks —— 战果分→期望→四档条约；战争窗口显示；赔款一次性%）
+                SafeCall("和谈与战果", delegate
+                {
+                    ZongFaZhiExt.States.PeaceTalksSystem.Reset();
+                    ZongFaZhiExt.States.PeaceTalksSystem.Install(_harmony);
+                    ZongFaZhiExt.Core.SafetyGuard.Reset();
+                });
+
+                // 2026-12-18 二期：建筑/道路维护（粮抵≤90% → 城金 → 国库 → 失修/拆路；Building.isUsable postfix）
+                SafeCall("建筑与道路维护", delegate
+                {
+                    ZongFaZhiExt.States.MaintenanceSystem.Reset();
+                    ZongFaZhiExt.States.MaintenanceSystem.Install(_harmony);
+                });
+
+                // 金矿一城上限 1 → 2（2026-12-18；City.getLimitOfBuildingsType postfix）
+                SafeCall("金矿上限", delegate
+                {
+                    ZongFaZhiExt.Cities.GoldMineCapSystem.Install(_harmony);
+                });
+
+                // 2026-12-18 报错修：残留建筑守卫（ChunkObjectContainer.addBuilding prefix：data==null 跳过 → 防 SimObjectsZones NRE）
+                SafeCall("残留建筑守卫", delegate
+                {
+                    ZongFaZhiExt.Patches.StaleBuildingGuard.Install(_harmony);
                 });
 
                 // 需求14：无风车耕地（矩形农庄 + 生长减半）
@@ -306,6 +364,8 @@ namespace ZongFaZhiExt
                 GeoRegionImperialPatch.TickDiagnostic();
                 GeoRegionMapPainter.Tick();
                 ZongFaZhiExt.States.FastForward.Tick();
+                ZongFaZhiExt.Armies.AuxArmySystem.Tick();
+                ZongFaZhiExt.Armies.CentralArmySystem.Tick();
             }
             catch
             {
@@ -317,6 +377,7 @@ namespace ZongFaZhiExt
             try
             {
                 GeoRegionImperialPatch.ResetCache();
+                ZongFaZhiExt.States.RoadNetworkSystem.Reset();
                 ExtLog.Info("已热重载。");
             }
             catch (Exception e)

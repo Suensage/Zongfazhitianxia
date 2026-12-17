@@ -132,49 +132,57 @@ namespace ZongFaZhiExt.States
                 try { cap = pKingdom.getMaxCities(); } catch { }
                 if (cap < 1) cap = 1;
 
-                int guard = 0;
+                List<City> cities = pKingdom.cities;
+                if (cities == null) return;
 
-                while (guard++ < 16)
+                // 2026-12-20 报错修（121 年 辽朝 连弃 7 城 → 690 条 NRE）：
+                //   原实现「边弃边选 target」—— target = NearestOther(kingdom, victim)，可能选中**下一座要弃的城**
+                //   或本轮已 removeObject 的城（cities 列表里还留着未 Dispose 的对象）→ 居民 joinCity 到已移除的城
+                //   → 之后 City.increaseBirths / ActorManager.prepareForMetaChecks / ChunkObjectContainer.addActor
+                //   连环 NRE。
+                //   改为：先把「这一轮要弃的 excess 座」一次性挑好（非首都、非据点、人口最少），
+                //   迁人只迁到「本轮不弃的城」（regular - toAbandon，含首都）。
+                List<City> regular = new List<City>();
+                for (int i = 0; i < cities.Count; i++)
                 {
-                    List<City> cities = pKingdom.cities;
-                    if (cities == null) break;
+                    City c = cities[i];
+                    if (c == null || c.data == null) continue;
+                    try { if (c.isRekt() || !c.isAlive() || c.kingdom != pKingdom) continue; } catch { continue; }
+                    if (StateKindSystem.GetCityKind(c) == StateKind.Stronghold) continue;
+                    regular.Add(c);
+                }
+                int realCount = regular.Count;
+                if (realCount <= 1 || realCount <= cap) return;
 
-                    // 据点不计入城市数（需求22）：只数非据点城
-                    int realCount = 0;
-                    for (int i = 0; i < cities.Count; i++)
-                    {
-                        City c0 = cities[i];
-                        if (c0 == null || c0.data == null) continue;
-                        try { if (c0.isRekt() || !c0.isAlive() || c0.kingdom != pKingdom) continue; } catch { continue; }
-                        if (StateKindSystem.GetCityKind(c0) == StateKind.Stronghold) continue;
-                        realCount++;
-                    }
-                    if (realCount <= 1) break;
-                    if (realCount <= cap) break;
+                List<City> candidates = new List<City>();
+                for (int i = 0; i < regular.Count; i++)
+                {
+                    City c = regular[i];
+                    if (c == pKingdom.capital) continue;
+                    candidates.Add(c);
+                }
+                candidates.Sort(delegate (City a, City b)
+                {
+                    int pa = 0, pb = 0;
+                    try { pa = a.getPopulationPeople(); } catch { }
+                    try { pb = b.getPopulationPeople(); } catch { }
+                    if (pa != pb) return pa.CompareTo(pb);
+                    return a.getID().CompareTo(b.getID());
+                });
 
-                    // 选人口最少、且不是首都的城市（据点不参与弃城）
-                    City victim = null;
-                    int victimPop = int.MaxValue;
+                int excess = realCount - cap;
+                if (excess > candidates.Count) excess = candidates.Count;
+                if (excess <= 0) return;
 
-                    for (int i = 0; i < cities.Count; i++)
-                    {
-                        City c = cities[i];
-                        if (c == null || c.data == null) continue;
-                        if (c == pKingdom.capital) continue;
-                        try { if (c.isRekt() || !c.isAlive() || c.kingdom != pKingdom) continue; } catch { continue; }
-                        if (StateKindSystem.GetCityKind(c) == StateKind.Stronghold) continue;
+                HashSet<City> toAbandon = new HashSet<City>();
+                for (int i = 0; i < excess; i++) toAbandon.Add(candidates[i]);
 
-                        int pop = 0;
-                        try { pop = c.getPopulationPeople(); } catch { }
-
-                        if (pop < victimPop) { victimPop = pop; victim = c; }
-                    }
-
-                    if (victim == null) break;
-
-                    City target = NearestOther(pKingdom, victim);
+                for (int i = 0; i < excess; i++)
+                {
+                    City victim = candidates[i];
+                    if (victim == null || victim.data == null) continue;
+                    City target = NearestOther(pKingdom, victim, toAbandon);
                     if (target == null) break;
-
                     Abandon(pKingdom, victim, target, cap);
                 }
             }
@@ -260,7 +268,9 @@ namespace ZongFaZhiExt.States
                             $" → 放弃 [{vName}]（人口 {moved} 迁入 [{pTarget.name}]，拆建筑 {demolished}）");
 
                 // 史官：游牧弃城
-                try { ZongFaZhiExt.Chronicle.Ext1Chronicle.NomadAbandon(pKingdom, vName, pTarget.name, moved); } catch { }
+                long ldId = -1L; string ldName = "";
+                try { if (pVictim.leader != null && pVictim.leader.data != null) { ldId = pVictim.leader.getID(); ldName = pVictim.leader.name ?? ""; } } catch { }
+                try { ZongFaZhiExt.Chronicle.Ext1Chronicle.NomadAbandon(pKingdom, vName, pTarget.name, moved, ldId, ldName); } catch { }
             }
             catch (Exception e)
             {
@@ -268,8 +278,9 @@ namespace ZongFaZhiExt.States
             }
         }
 
-        /// <summary>离 pFrom 最近的本国城市（按 city_center 的平方距离）。</summary>
-        private static City NearestOther(Kingdom pKingdom, City pFrom)
+        /// <summary>离 pFrom 最近、且「本轮不会被弃」的本国普通城（按 city_center 的平方距离）。
+        /// 2026-12-20：pExclude = 本轮要弃的城集合（它们可能已/将被 removeObject，不能再当迁入目的地）；据点也不收人。</summary>
+        private static City NearestOther(Kingdom pKingdom, City pFrom, HashSet<City> pExclude)
         {
             try
             {
@@ -284,6 +295,9 @@ namespace ZongFaZhiExt.States
                 {
                     City c = cities[i];
                     if (c == null || c == pFrom || c.data == null) continue;
+                    if (pExclude != null && pExclude.Contains(c)) continue;
+                    try { if (c.isRekt() || !c.isAlive() || c.kingdom != pKingdom) continue; } catch { continue; }
+                    if (StateKindSystem.GetCityKind(c) == StateKind.Stronghold) continue;
 
                     Vector2 q = c.city_center;
                     float dx = q.x - p.x;

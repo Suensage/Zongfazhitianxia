@@ -133,6 +133,9 @@ internal static class WorldChronicle
             {
                 CountryEvent item = items[j];
                 if (item == null) continue;
+                // 2026-12-20：旧档流寇时代误记的空名朝事件（改朝/篡位）→ 跳过
+                if ((item.kind == CountryEventKind.DynastyChanged || item.kind == CountryEventKind.Usurped)
+                    && IsNamelessDynasty(record, item.dynastyIndex)) continue;
                 events.Add(item);
                 if (item.year > 0 && item.kind == CountryEventKind.SplitFrom)
                 {
@@ -186,6 +189,23 @@ internal static class WorldChronicle
         }
 
         return book;
+    }
+
+    /// <summary>2026-12-20：该朝是否为旧档流寇误记的空名朝（realm/firstName/lastName 全空）。</summary>
+    private static bool IsNamelessDynasty(CountryRecord pRecord, int pDynastyIndex)
+    {
+        try
+        {
+            if (pRecord == null || pRecord.dynasties == null) return false;
+            for (int i = 0; i < pRecord.dynasties.Count; i++)
+            {
+                DynastyRecord d = pRecord.dynasties[i];
+                if (d == null || d.index != pDynastyIndex) continue;
+                return string.IsNullOrEmpty(d.realm) && string.IsNullOrEmpty(d.firstName) && string.IsNullOrEmpty(d.lastName);
+            }
+        }
+        catch { }
+        return false;
     }
 
     /// <summary>同一国同一年只能有一个「分出」视角，key 用年份 + 国 id。</summary>
@@ -292,6 +312,8 @@ internal static class WorldChronicle
             case CountryEventKind.StrongholdFounded:
             case CountryEventKind.StrongholdAbandoned:
             case CountryEventKind.StrongholdUpgraded:
+            case CountryEventKind.RoadBuilt:
+            case CountryEventKind.CropIntroduced:
                 Add(pEntries, pEvent.year, RankColony, NoteText(pEvent),
                     pEvent.kingdomId, pEvent.relatedKingdomId);
                 return;
@@ -638,6 +660,12 @@ internal static class WorldChronicle
         }
         if (cause == CountryRemovalCause.Partitioned)
             return name + "久无君，王纲解纽，诸城各自自立，国遂除。";
+        if (cause == "Amnesty")
+        {
+            string to = Trim(pRecord.endRelatedKingdomName);
+            if (to.Length == 0) to = RecordName(pRecord.endRelatedKingdomId);
+            return name + "受" + (to.Length == 0 ? "官府" : to) + "招安，部众归籍，流寇之号遂除。";
+        }
 
         string king = Trim(pRecord.lastKingName);
         string destroyer = cause == CountryRemovalCause.Conquered

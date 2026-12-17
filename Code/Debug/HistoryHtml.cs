@@ -313,7 +313,7 @@ internal static class HistoryHtml
             LinkActorClans(biography, actorClans, person.actorId);
             foreach (ClanChiefTerm term in person.chiefs)
                 if (term != null) LinkClan(biography, term.clanId);
-            biography.subtitle = name + " · " + ChronicleVolumes.BiographySummary(person);
+            biography.subtitle = name + " · " + ChronicleVolumes.BiographySummary(person, id);
             Link(main, biography.id, biography.title);
             Link(biography, main.id, name + "本纪");
             foreach (ReignRecord reign in person.reigns)

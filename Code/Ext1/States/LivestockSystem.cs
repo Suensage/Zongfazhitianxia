@@ -1295,7 +1295,13 @@ namespace ZongFaZhiExt.States
                     int perHead = SlaughterMeat(species);
                     int food = killed * perHead;
                     int added = 0;
-                    try { added = city.addResourcesToRandomStockpile("meat", food); } catch { }
+                    // 2026-12-18：入仓失败重试（随机仓可能挑到放不下的；多试几次）
+                    for (int attempt = 0; attempt < 5 && added <= 0; attempt++)
+                    {
+                        try { added = city.addResourcesToRandomStockpile("meat", food - added); } catch { }
+                        if (added < 0) added = 0;
+                        if (added > food) added = food;
+                    }
 
                     Culled += killed;
                     FoodProduced += added;

@@ -127,6 +127,10 @@ namespace ZongFaZhiExt.Armies
                 Actor actor = GetOwner(__instance);
                 if (actor == null || actor.data == null) return true;
 
+                // 2026-12-22 中央军出征/班师：队长带路（返回 true=本 tick 已接管）→ 跳过原 AI；
+                //   队员仍走下面的「跟随队长」（ArmyFollow 现有逻辑，不依赖 attack order）。
+                try { if (CentralArmySystem.IsCentralLeader(actor) && CentralArmySystem.DriveLeader(actor)) return false; } catch { }
+
                 // 只处理「队员」（有军队且不是队长）
                 if (!SafeIsWarrior(actor)) return true;
 
@@ -134,7 +138,15 @@ namespace ZongFaZhiExt.Armies
                 if (army == null || army.data == null) return true;
 
                 // 战斗中 → 用原 AI
-                if (IsInCombat(actor)) { ReleaseForCombat(actor); return true; }
+                if (IsInCombat(actor))
+                {
+                    // 中央军：战斗时放回原 AI，但**不永久解禁**（打完还要继续跟队长出征/回京）→ 不加入 _released。
+                    // 旁路军/主军照旧 ReleaseForCombat。
+                    bool central = false;
+                    try { central = CentralArmySystem.IsCentral(army); } catch { }
+                    if (!central) ReleaseForCombat(actor);
+                    return true;
+                }
 
                 // 该单位已被解禁（卡住过）→ 用原 AI
                 if (_released.Contains(actor.getID())) return true;

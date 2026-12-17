@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
@@ -503,6 +503,8 @@ namespace ZongFaZhiExt.Cities
                 {
                     City city = cities[i];
                     if (city == null || city.data == null || city.isRekt()) continue;
+                    // 2026-12-20：流寇营寨不算归化度/档位
+                    try { if (ZongFaZhiExt.States.StateKindSystem.GetCityKind(city) == ZongFaZhiExt.States.StateKind.BanditCamp) continue; } catch { }
 
                     // ★ 首都单独处理：值恒为 CAPITAL_VALUE，档位恒为 Direct
                     //   并且**必须写回缓存**，否则「被占领后不再是首都」时
