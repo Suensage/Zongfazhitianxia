@@ -79,9 +79,15 @@ namespace ZongFaZhiExt.Patches
         {
             try
             {
-                Kingdom kingdom = __0;
-                int year = __1;
-                if (kingdom == null) return;
+            Kingdom kingdom = __0;
+            int year = __1;
+            if (kingdom == null) return;
+            // 2026-12-28：殖民地不是独立国体，流寇无合法国家资格；原判定与大区翻案都不得给它们称帝资格。
+            if (Chinese_Name.lineage.ImperialSystem.IsImperialIneligibleKind(kingdom))
+            {
+                __result = false;
+                return;
+            }
 
                 // ★ 已经是皇帝的国家一律不能当候选。
                 //
@@ -164,6 +170,23 @@ namespace ZongFaZhiExt.Patches
         {
             pOk = false;
             pWhy = null;
+
+            if (Chinese_Name.lineage.ImperialSystem.IsImperialIneligibleKind(pKingdom))
+            {
+                pWhy = Chinese_Name.lineage.ImperialSystem.ImperialIneligibleKind(pKingdom) == "colony"
+                    ? "殖民地不得称帝" : "流寇不得称帝";
+                return true; // 能判定，结论是不合格
+            }
+
+            // 2026-12-29：只替代全图比例，不翻案其他硬门槛。上局同区重复者被真废黜并设20年冷却，
+            // 原Eligible正确因冷却拒绝，但此处未查冷却又用大区口径放行，毅朝341被撤、346又复称。
+            // 这里直接复用ImperialSystem同一硬门槛；冷却/摄理/幼主/正统战中等不得靠地方比例绕过。
+            Chinese_Name.debug.CountryRecord hardRecord;
+            if (!Chinese_Name.lineage.ImperialSystem.PassesImperialHardGates(pKingdom, pYear, out hardRecord))
+            {
+                pWhy = "原版硬门槛未满足（无合法国王/摄理未结/已有帝位/正统战中/再称帝冷却）";
+                return true; // 能判定，结论是不合格
+            }
 
             // ═══ 先复刻原版的硬门槛 ═══
             //

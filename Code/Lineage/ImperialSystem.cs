@@ -66,6 +66,13 @@ internal static class ImperialSystem
             CountryRecord record;
             if (!LineageLedger.TryGetCountry(kingdom.getID(), out record) || record == null) continue;
 
+            // 2026-12-28：旧档里已成为皇帝的殖民地/流寇不合法，在年度清理/选帝前先撤号，避免继续被认作现任。
+            if (record.regime == ImperialClaimCore.RegimeEmpire && IsImperialIneligibleKind(kingdom))
+            {
+                if (RevokeIllegalEmpire(kingdom, year)) visualDirty = true;
+                continue;
+            }
+
             // 战事在存档/读档或外部结束时会留下悬空标记，这里按「是否仍在交战」清掉。
             if (record.imperialWarId >= 0L && !WaitingForAccession(record) && !WarRunning(kingdom, record))
             { ClearWar(record); visualDirty = true; }
@@ -142,9 +149,74 @@ internal static class ImperialSystem
         return (world_land, world_pop);
     }
 
-    /// <summary>是否够格称帝：读账本与当年实测，不写任何状态。</summary>
-    private static bool Eligible(Kingdom pKingdom, int pYear, int pWorldLand, int pWorldPop,
-        out CountryRecord pRecord)
+    /// <summary>2026-12-28 殖民地是宗主国附庸，不是可称帝的独立国体。所有称帝与继统入口共用此判定。</summary>
+    internal static bool IsColonyForImperial(Kingdom pKingdom)
+    {
+        if (pKingdom == null || pKingdom.data == null) return false;
+        try
+        {
+            if (ZongFaZhiExt.States.StateKindSystem.IsColonyKingdom(pKingdom)) return true;
+            return ZongFaZhiExt.States.StateKindSystem.GetKind(pKingdom) == ZongFaZhiExt.States.StateKind.Colony;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>流寇没有合法国家资格、依既定规则不称帝；仅允许农耕/游牧/商业等正常文明国体。</summary>
+    internal static bool IsBanditForImperial(Kingdom pKingdom)
+    {
+        if (pKingdom == null || pKingdom.data == null) return false;
+        try { return ZongFaZhiExt.States.StateKindSystem.IsBandit(pKingdom); }
+        catch { return false; }
+    }
+
+    /// <summary>返回不能称帝的国体原因；合法国体返回null。</summary>
+    internal static string ImperialIneligibleKind(Kingdom pKingdom)
+    {
+        if (IsColonyForImperial(pKingdom)) return "colony";
+        if (IsBanditForImperial(pKingdom)) return "bandit";
+        return null;
+    }
+
+    internal static bool IsImperialIneligibleKind(Kingdom pKingdom) => ImperialIneligibleKind(pKingdom) != null;
+
+    /// <summary>撤销旧档或本年度已经落到殖民地/流寇头上的帝号；记录一次正常废黜事件并广播，不静默改值。</summary>
+    internal static bool RevokeIllegalEmpire(Kingdom pKingdom, int pYear)
+    {
+        string reason = pKingdom != null && pKingdom.data != null ? ImperialIneligibleKind(pKingdom) : null;
+        if (!LineageLedger.WorldReady || LineageLedger.ReadOnly || reason == null) return false;
+        if (!LineageLedger.TryGetCountry(pKingdom.getID(), out CountryRecord record) ||
+            record == null || record.regime != ImperialClaimCore.RegimeEmpire) return false;
+        RecordFact(pKingdom, record, CountryEventKind.ImperialDethroned, pYear, null, reason);
+        Dethrone(record, pYear);
+        Publish(pKingdom, ImperialCeremonyKind.EmpireEnded, pYear);
+        try { DynastyPhaseSystem.RefreshAfterDethrone(pKingdom); } catch { }
+        return true;
+    }
+
+    /// <summary>
+    /// 2026-12-28 每大区至多一帝：MultiEmperor按首都所在大区清理同区重复者时调用。
+    /// 真废黜并进入20年冷却，非临时代码开关；保留最早称帝者，由MultiEmperor决定胜者。
+    /// </summary>
+    internal static bool RevokeSameRegionDuplicate(Kingdom pKingdom, int pYear)
+    {
+        if (!LineageLedger.WorldReady || LineageLedger.ReadOnly || pKingdom?.data == null) return false;
+        if (!LineageLedger.TryGetCountry(pKingdom.getID(), out CountryRecord record) ||
+            record == null || record.regime != ImperialClaimCore.RegimeEmpire) return false;
+        RecordFact(pKingdom, record, CountryEventKind.ImperialDethroned, pYear, null, "same_region");
+        Dethrone(record, pYear);
+        int until = pYear + LineageRules.IMPERIAL_RECLAIM_COOLDOWN;
+        if (until > record.imperialCooldownUntil) record.imperialCooldownUntil = until;
+        Publish(pKingdom, ImperialCeremonyKind.EmpireEnded, pYear);
+        try { DynastyPhaseSystem.RefreshAfterDethrone(pKingdom); } catch { }
+        return true;
+    }
+
+    /// <summary>
+    /// 2026-12-29 大区口径只允许替代“全图陆地/人口比例”，不得翻案原版其他硬门槛。
+    /// 提供统一只读硬门槛给GeoRegionImperialPatch：合法成年君、非摄理、正常国体、非在任帝、
+    /// 非正统战中、非再称帝冷却。原Eligible与区域补丁共用，避免冷却被区域翻案绕过。
+    /// </summary>
+    internal static bool PassesImperialHardGates(Kingdom pKingdom, int pYear, out CountryRecord pRecord)
     {
         pRecord = null;
         if (pKingdom == null || pKingdom.data == null || pKingdom.isRekt()) return false;
@@ -152,16 +224,24 @@ internal static class ImperialSystem
         if (pKingdom.king.isRekt() || !pKingdom.king.isAlive() || !pKingdom.king.isAdult() ||
             !PoliticalEligibility.CanHoldOffice(pKingdom.king)) return false;
         if (PatriarchalSystem.IsProvisional(pKingdom)) return false;
+        if (IsImperialIneligibleKind(pKingdom)) return false;
         if (!LineageLedger.TryGetCountry(pKingdom.getID(), out pRecord) || pRecord == null) return false;
         if (pRecord.regime == ImperialClaimCore.RegimeEmpire) return false;
         if (pRecord.imperialWarId >= 0L) return false;
+        if (pRecord.imperialCooldownUntil >= pYear) return false;
+        return true;
+    }
 
+    private static bool Eligible(Kingdom pKingdom, int pYear, int pWorldLand, int pWorldPop,
+        out CountryRecord pRecord)
+    {
+        if (!PassesImperialHardGates(pKingdom, pYear, out pRecord)) return false;
         // 上面已经挡掉摄理（继承未结）与无君/幼主，故成年与继承已结可以直接传 true。
         int block;
         return ImperialClaimCore.Qualifies(pYear,
             LineageLedger.RealmLand(pKingdom), pWorldLand,
             LineageLedger.RealmPopulation(pKingdom), pWorldPop,
-            true, true, pRecord.imperialCooldownUntil >= pYear, out block);
+            true, true, false, out block);
     }
 
     /// <summary>失鼎滞回：只改旗标与年份，不动帝号（5.8.9）。</summary>
@@ -183,7 +263,8 @@ internal static class ImperialSystem
     /// <summary>称帝：写账本事实，不碰称呼与特质（两者另有年度路径）。</summary>
     private static void Claim(Kingdom pKingdom, CountryRecord pRecord, int pYear, CountryRecord pFormerEmperor = null)
     {
-        if (pRecord == null || pRecord.regime == ImperialClaimCore.RegimeEmpire) return;
+        if (pKingdom == null || pRecord == null || pRecord.regime == ImperialClaimCore.RegimeEmpire) return;
+        if (IsImperialIneligibleKind(pKingdom)) return;
         pRecord.regime = ImperialClaimCore.RegimeEmpire;
         try { DynastyPhaseSystem.OnImperialClaim(pKingdom, pRecord, pYear); }
         catch (Exception e)
@@ -643,6 +724,7 @@ internal static class ImperialSystem
     private static bool QualifiesNow(Kingdom pKingdom, int pYear)
     {
         if (pKingdom == null || pKingdom.data == null || pKingdom.isRekt()) return false;
+        if (IsImperialIneligibleKind(pKingdom)) return false;
         if (!pKingdom.hasKing() || pKingdom.king == null || pKingdom.king.data == null) return false;
         if (pKingdom.king.isRekt() || !pKingdom.king.isAlive() || !pKingdom.king.isAdult() ||
             !PoliticalEligibility.CanHoldOffice(pKingdom.king)) return false;

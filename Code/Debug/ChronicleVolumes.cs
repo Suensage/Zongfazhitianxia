@@ -675,6 +675,8 @@ internal static class ChronicleVolumes
             if (a.phase != b.phase) return a.phase.CompareTo(b.phase);
             return a.order.CompareTo(b.order);
         });
+        // 同年里「众推」须在即位前、宣战须在军费不继逃兵前；只纠这两类明确倒序。
+        ChronicleOrdering.RepairSameYear(lines, e => e.year, e => e.text);
 
         StringBuilder text = new StringBuilder();
         text.Append(name).Append("传\n\n");
@@ -1186,7 +1188,14 @@ internal static class ChronicleVolumes
         {
             KinNode self;
             if (pSource.graph != null && pSource.graph.TryGet(pPerson.actorId, out self) && self.deathYear > 0)
-                AddEntry(pOut, self.deathYear, PHASE_END, pName + "卒");
+            {
+                string attackType, legacyCause, foe;
+                bool hasCause = LineageLedger.TryReadActorDeathCause(pPerson.actorId, out attackType, out legacyCause, out foe);
+                // 普通死者不入「王崩」的套语：把死因写成正文谓语；战殁/兵害/被弑仍分三体。
+                string end = pName + (hasCause
+                    ? ChronicleText.CommonerDeathPhrase(legacyCause, foe, attackType) : "卒");
+                AddEntry(pOut, self.deathYear, PHASE_END, end);
+            }
         }
     }
 

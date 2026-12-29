@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Events;
@@ -24,8 +24,10 @@ namespace ZongFaZhiExt.States
     {
         private const string TabId = "cn_patriarchal";
         private const string ButtonId = "cn_patriarchal_raid";
-        private const string IconPath = "ui/Icons/iconRebellion";
-        private const string FallbackIcon = "ui/Icons/iconWar";
+        private const string TipTitle = "劫掠笔刷";
+        private const string TipDescription = "点击开启或关闭劫掠笔刷。点游牧城市由该城出发；点其他城市会找最近的游牧城劫掠该城。绕过年度概率、关系、冷却、兵力等软门槛，仍走真实劫掠流程。";
+        // 2026-12-29: Ext1-only button uses its own generated icon, with no vanilla fallback.
+        private const string IconPath = "ui/Icons/ext1_custom/iconExt1Raid";
 
         private static bool _active;
         private static bool _buttonTried;
@@ -100,12 +102,13 @@ namespace ZongFaZhiExt.States
 
                 if (tab.transform.Find(ButtonId) != null) return true;
 
-                Sprite icon = null;
-                try { icon = SpriteTextureLoader.getSprite(IconPath); } catch { }
-                if (icon == null)
-                {
-                    try { icon = SpriteTextureLoader.getSprite(FallbackIcon); } catch { }
-                }
+            Sprite icon = null;
+            try { icon = SpriteTextureLoader.getSprite(IconPath); } catch { }
+            if (icon == null)
+            {
+                ExtLog.Warn("RaidBrush: Ext1原创图标未加载 " + IconPath);
+                return false;
+            }
 
                 PowerButton button = PowerButtonCreator.CreateSimpleButton(
                     ButtonId, new UnityAction(Toggle), icon, tab.transform);
@@ -113,12 +116,16 @@ namespace ZongFaZhiExt.States
                 TipButton tip = button.GetComponent<TipButton>();
                 if (tip != null)
                 {
-                    tip.textOnClick = ButtonId;
-                    tip.textOnClickDescription = ButtonId + "_description";
+                    // 2026-12-29: literal hover name/help; the old raw locale keys were absent.
+                    tip.showOnClick = true;
+                    tip.textOnClick = TipTitle;
+                    tip.textOnClickDescription = TipDescription;
                     tip.text_description_2 = string.Empty;
                     tip.text_override_non_steam = string.Empty;
                     tip.description_override_non_steam = string.Empty;
                 }
+                // TipButton hover did not appear in the live run; use the working shared Tooltip bridge.
+                Chinese_Name.ui.kit.UiRowTip.Attach(button.gameObject, TipTitle, TipDescription);
 
                 tab.AddPowerButton("Default", button);
                 tab.UpdateLayout();

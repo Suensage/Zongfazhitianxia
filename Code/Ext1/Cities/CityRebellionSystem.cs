@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -28,7 +28,7 @@ namespace ZongFaZhiExt.Cities
     /// 本体 LifespanRuleCore.DeathChance(age, lifespan)：
     ///
     ///     if (age &lt;= lifespan) return 0;               // 未到期必不死
-    ///     hard = lifespan × (1 + GRACE);               // 硬上限 GRACE = 0.08
+    ///     hard = lifespan × (1 + GRACE);               // 硬上限 GRACE = 0.06（2026-12-24起）
     ///     if (age &gt;= hard) return 1;                   // 到上限必死
     ///     t = (age - lifespan) / (hard - lifespan);    // 0~1
     ///     return pow(t, CURVE_POWER);                  // 幂曲线 POWER = 3
@@ -549,6 +549,28 @@ namespace ZongFaZhiExt.Cities
 
                 ExtLog.Info($"CityRebellion: [{pReason}] {pKingdom.name} 有 {seeds.Count} 城叛乱");
 
+                // 2026-12-29 财政入史：捕获实际生效的欠账忠诚扣与真实叛城名。只作因果注记，
+                // 不改动原有随机判定、城市选择或执行；没有欠账时 historyPenalty=0，完全不介入。
+                List<string> historyCityNames = new List<string>();
+                long historyDebt = 0;
+                int historyPenalty = 0;
+                try
+                {
+                    historyDebt = ZongFaZhiExt.Economy.FiscalArrearsLedger.GetDebt(pKingdom);
+                    historyPenalty = ZongFaZhiExt.Economy.FiscalArrearsLedger.CityLoyaltyPenalty(pKingdom);
+                    if (historyPenalty > 0)
+                    {
+                        for (int si = 0; si < seeds.Count; si++)
+                        {
+                            long cid = -1L;
+                            try { cid = Convert.ToInt64(seeds[si]); } catch { continue; }
+                            City hc = FindCity(cid);
+                            if (hc != null && !string.IsNullOrEmpty(hc.name)) historyCityNames.Add(hc.name);
+                        }
+                    }
+                }
+                catch { historyPenalty = 0; historyCityNames.Clear(); }
+
                 // 调本体的 ExecuteRebellion 执行
                 MethodInfo miExec = tEffects.GetMethod("ExecuteRebellion",
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
@@ -564,6 +586,15 @@ namespace ZongFaZhiExt.Cities
                         -1L
                     });
                 }
+                try
+                {
+                    if (historyPenalty > 0 && historyCityNames.Count > 0)
+                    {
+                        ZongFaZhiExt.Chronicle.FiscalChronicle.DebtDrivenRebellion(
+                            pKingdom, Date.getCurrentYear(), historyCityNames, historyDebt, historyPenalty);
+                    }
+                }
+                catch (Exception he) { ExtLog.Debug("CityRebellion.History: " + he.Message); }
             }
             catch (Exception e)
             {

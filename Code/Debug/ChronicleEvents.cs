@@ -57,6 +57,7 @@ internal static class ChronicleEvents
             case ReignEvent.REVOLT: return 4;
             case ReignEvent.LAW: return 6;
             case ReignEvent.PEOPLE: return 2;
+            case ReignEvent.FISCAL: return 6;
             case ReignEvent.TERRITORY: return 6;
             case ReignEvent.DIVISION: return 4;
             case ReignEvent.BOOK: return 3;
@@ -118,8 +119,9 @@ internal static class ChronicleEvents
         if (pYear <= 0) return false;
         if (string.IsNullOrEmpty(pKind) || string.IsNullOrEmpty(pText)) return false;
         if (IsDuplicate(pRecord, pYear, pKind, pText)) return false;
-        // 迁都是国体大事，不受当年营建条数上限影响；普通营建仍按 cap 截流。
+        // 迁都、城市消亡是国体大事，不受当年 kind 条数上限影响；普通编年仍按 cap 截流。
         if (!ReignTag.Has(pTag, ReignTag.MoveCapital)
+            && !ReignTag.Has(pTag, ReignTag.CityPerished)
             && !TakeYearSlot(pRecord, pYear, pKind)) return false;
         if (pRecord.events == null) pRecord.events = new List<ReignEvent>();
         pRecord.events.Add(new ReignEvent(pYear, pKind, pText, pTag));

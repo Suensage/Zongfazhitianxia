@@ -138,7 +138,8 @@ internal sealed class ReignRecord
     public long? deathForeignWarId;
     public int deathAge = -1;
     public string deathCity = string.Empty;
-    public string deathCause = string.Empty;          // 自然死亡 / 战殁 / 兵害 / 被弑 / 兽害 / 疫 / 病殁 / 横死 / 未知
+        public string deathCause = string.Empty;          // 自然死亡 / 战殁 / 兵害 / 被弑 / 兽害 / 疫 / 病殁 / 横死 / 未知
+        public string deathAttackType = string.Empty;    // 原版 AttackType 枚举名（Age/Plague/Weapon/...）；旧档无此字段
     // v22：兽害细分（D213）。档位仍是「兽害」，这两项只决定正文用词与死因短词：
     // beast 走兽 / vermin 鼠虫 / undead 枯骨 / demon 魔物 / other 异类。
     // 旧档没有这两项，读入为空，句子保持 D213 之前冻结的「为猛兽所害」，不改写旧文。
@@ -764,6 +765,13 @@ internal static class CountryEventKind
 
     // Note 的幂等键不含正文：同国、同年、同名的两条摘要会被视为同一条。
     // 需要同年多条时，把区分信息放进 newName，或使用不同 kind。
+    // 财政旧账纪事（扩展模块 FiscalArrearsLedger，2026-12-29）
+    public const string FiscalArrearsBegan = "FiscalArrearsBegan";
+    public const string FiscalArrearsDeserted = "FiscalArrearsDeserted";
+    public const string FiscalArrearsRepaid = "FiscalArrearsRepaid";
+    public const string FiscalArrearsCleared = "FiscalArrearsCleared";
+    public const string FiscalArrearsExtinguished = "FiscalArrearsExtinguished";
+    public const string FiscalArrearsRevolt = "FiscalArrearsRevolt";
     public const string Note = "Note";
 }
 
@@ -957,8 +965,10 @@ internal sealed class LedgerFileDto
     public long nextMilitarySuccessionId = 1;
     public List<MilitarySuccessionCase> militarySuccessions = new List<MilitarySuccessionCase>();
     public List<VeteranRecord> veterans = new List<VeteranRecord>();
-    public List<ArmyRecord> armies;
-    public List<DeathAffiliationRecord> deathAffiliations;
+        public List<ArmyRecord> armies;
+        public List<DeathAffiliationRecord> deathAffiliations;
+        // 普通人物（列传）死因；旧档没有该字段 → null，读入后未知不补造。
+        public List<ActorDeathRecord> actorDeathCauses = new List<ActorDeathRecord>();
     public List<WarLoyaltyWar> warLoyaltyWars = new List<WarLoyaltyWar>();
     public List<WarLoyaltyRound> warLoyaltyRounds = new List<WarLoyaltyRound>();
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
@@ -1315,6 +1325,7 @@ internal static partial class LineageLedger
         ResetVeterans();
         ResetArmyHistory();
         ResetDeathAffiliations();
+        ResetActorDeaths();
         ClearWarLoyalty();
         _ethosObservedBooks = new System.Runtime.CompilerServices.ConditionalWeakTable<BookData, object>();
         _historyRevision++;
@@ -1623,7 +1634,8 @@ internal static partial class LineageLedger
             LoadMilitarySuccessions(data);
             LoadVeterans(data.veterans);
             LoadArmyHistories(data.armies);
-            LoadDeathAffiliations(data.deathAffiliations);
+        LoadDeathAffiliations(data.deathAffiliations);
+        LoadActorDeaths(data.actorDeathCauses);
             RestoreWarLoyalty(data.warLoyaltyWars, data.warLoyaltyRounds);
             BackfillClanFoundingCauses();
         }
@@ -1991,6 +2003,7 @@ internal static partial class LineageLedger
         WriteItems(pWriter, serializer, "veterans", CopyVeterans());
         WriteItems(pWriter, serializer, "armies", CopyArmyHistories());
         WriteDeathAffiliations(pWriter);
+        WriteItems(pWriter, serializer, "actorDeathCauses", SnapshotActorDeaths());
         WriteItems(pWriter, serializer, "warLoyaltyWars", SnapshotWarLoyaltyWars());
         WriteItems(pWriter, serializer, "warLoyaltyRounds", SnapshotWarLoyaltyRounds());
 
@@ -2779,6 +2792,7 @@ internal static partial class LineageLedger
         record.deathAge = age > 0 ? age : -1;
         record.deathCity = city;
         record.deathCause = string.IsNullOrEmpty(fact.cause) ? ChronicleText.DeathCauseUnknown : fact.cause;
+        record.deathAttackType = fact.attackType ?? string.Empty;
         // D213：只有兽害档记凶手细分；其余档即使带 foe（旧 attackedBy 残留）也不落盘，免得误读。
         if (record.deathCause == ChronicleText.DeathCauseBeast)
         {

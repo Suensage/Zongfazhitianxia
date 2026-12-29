@@ -50,6 +50,8 @@ namespace ZongFaZhiExt.Armies
 
         /// <summary>跟随时的「已到位」半径（平方）。2 格以内不动。</summary>
         public const float NEAR_LEADER_SQR = 4f;
+        /// <summary>距队长至少近这么多（平方距离）才算有进展；原地打转/沿岸挪动不算。</summary>
+        public const float PROGRESS_EARN_SQR = 0.25f;
 
         // ═══════════ 状态 ═══════════
 
@@ -68,14 +70,14 @@ namespace ZongFaZhiExt.Armies
         /// <summary>单位卡住计时：actorId → 已停滞秒数。</summary>
         private static readonly Dictionary<long, float> _stuck = new Dictionary<long, float>();
 
-        /// <summary>单位上一帧所在格：actorId → tile。</summary>
-        private static readonly Dictionary<long, WorldTile> _lastTile = new Dictionary<long, WorldTile>();
+        /// <summary>本次跟随曾到达的最近距离（平方）：actorId → distance²。</summary>
+        private static readonly Dictionary<long, float> _bestDist = new Dictionary<long, float>();
 
         /// <summary>已被解禁的单位（本次行军中不再跟随）。</summary>
         private static readonly HashSet<long> _released = new HashSet<long>();
 
         // 诊断
-        public static int FollowTicks, ReleasedStuck, ReleasedCombat;
+        public static int FollowTicks, ReleasedStuck, ReleasedCombat, YieldedBoat;
         public static bool Enabled = true;
 
         private static bool _patched;
@@ -137,6 +139,16 @@ namespace ZongFaZhiExt.Armies
                 Army army = actor.army;
                 if (army == null || army.data == null) return true;
 
+                // 原版渡运已经接管此人（待船、赴岸、被船征召或已在船中）→ 跟随让路，
+                // 即使此刻与队长仍在同一岛，也不能再把船任务改回“走向队长”。只是暂时让行，
+                // 不加入 _released；船任务结束/取消后若又落到同岛，跟随可恢复。
+                if (HasBoatTaskOrRequest(actor))
+                {
+                    ResetFollowProgress(actor.getID());
+                    YieldedBoat++;
+                    return true;
+                }
+
                 // 战斗中 → 用原 AI
                 if (IsInCombat(actor))
                 {
@@ -145,17 +157,37 @@ namespace ZongFaZhiExt.Armies
                     bool central = false;
                     try { central = CentralArmySystem.IsCentral(army); } catch { }
                     if (!central) ReleaseForCombat(actor);
+                    else ResetFollowProgress(actor.getID());
                     return true;
                 }
 
                 // 该单位已被解禁（卡住过）→ 用原 AI
                 if (_released.Contains(actor.getID())) return true;
 
+                Actor leader = SafeCaptain(army);
+                if (leader == null) return true;
+
+                // 队长/队员不在同一座岛：不归本系统跟随。交还原版 AI，保留原版
+                // check_warrior_transport 的赴港乘船/登船决策；不能只追着队长走陆路。
+                if (!SameIsland(actor, leader))
+                {
+                    ResetFollowProgress(actor.getID());
+                    return true;
+                }
+
+                // 已在队长身边：原地待命，不把“等队长”累计成“走不动”。
+                if (IsNearLeader(actor, leader))
+                {
+                    ResetFollowProgress(actor.getID());
+                    try { actor.stopMovement(); } catch { }
+                    return false;
+                }
+
                 long armyId = army.getID();
                 ArmyTrack track = GetTrack(armyId);
 
-                // 更新卡住计时
-                UpdateStuck(actor);
+                // 只有真正更接近队长才清零；同格不动、绕圈、沿岸来回都不算进展。
+                UpdateStuck(actor, leader);
 
                 // 卡住超时 → 解禁
                 float stuck;
@@ -168,9 +200,6 @@ namespace ZongFaZhiExt.Armies
                         ExtLog.Info($"ArmyFollow: {actor.getName()} 卡住 {stuck:F1}s → 解禁 AI");
                     return true;
                 }
-
-                Actor leader = SafeCaptain(army);
-                if (leader == null) return true;
 
                 // ── 集结阶段 ──
                 if (track.phase == Phase.Gathering)
@@ -211,6 +240,7 @@ namespace ZongFaZhiExt.Armies
             float dy = myTile.posV3.y - leaderTile.posV3.y;
             if (dx * dx + dy * dy <= NEAR_LEADER_SQR)
             {
+                ResetFollowProgress(actor.getID());
                 try { actor.stopMovement(); } catch { }
                 return;
             }
@@ -304,27 +334,82 @@ namespace ZongFaZhiExt.Armies
 
         // ═══════════ 卡住检测 ═══════════
 
-        private static void UpdateStuck(Actor actor)
+        private static void UpdateStuck(Actor actor, Actor leader)
         {
             try
             {
                 long id = actor.getID();
                 WorldTile cur = actor.current_tile;
-
-                WorldTile last;
-                if (_lastTile.TryGetValue(id, out last) && ReferenceEquals(last, cur))
+                WorldTile leaderTile = leader.current_tile;
+                if (cur == null || leaderTile == null) return;
+                float dx = cur.posV3.x - leaderTile.posV3.x;
+                float dy = cur.posV3.y - leaderTile.posV3.y;
+                float distance = dx * dx + dy * dy;
+                float best;
+                float stalled;
+                _stuck.TryGetValue(id, out stalled);
+                if (!_bestDist.TryGetValue(id, out best) || distance < best - PROGRESS_EARN_SQR)
                 {
-                    float t;
-                    _stuck.TryGetValue(id, out t);
-                    _stuck[id] = t + Time.deltaTime;
+                    _bestDist[id] = distance;
+                    _stuck[id] = 0f;
                 }
                 else
                 {
-                    _lastTile[id] = cur;
-                    _stuck[id] = 0f;
+                    _stuck[id] = stalled + Time.deltaTime;
                 }
             }
             catch { }
+        }
+
+        private static bool SameIsland(Actor pActor, Actor pLeader)
+        {
+            try
+            {
+                return pActor.current_tile != null && pLeader.current_tile != null
+                    && pActor.current_tile.isSameIsland(pLeader.current_tile);
+            }
+            catch { return true; }
+        }
+
+        /// <summary>
+        /// 原版船相关任务（check_warrior_transport / force_into_a_boat / sit_inside_boat 等），
+        /// 或仍在该员的 TaxiRequest 中。任一为真，本系统不得抢占其 AI。
+        /// </summary>
+        private static bool HasBoatTaskOrRequest(Actor pActor)
+        {
+            try
+            {
+                if (pActor.ai != null && pActor.ai.task != null && pActor.ai.task.flag_boat_related)
+                    return true;
+            }
+            catch { }
+            try
+            {
+                if (life.taxi.TaxiManager.getRequestForActor(pActor) != null)
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool IsNearLeader(Actor pActor, Actor pLeader)
+        {
+            try
+            {
+                WorldTile a = pActor.current_tile;
+                WorldTile b = pLeader.current_tile;
+                if (a == null || b == null) return false;
+                float dx = a.posV3.x - b.posV3.x;
+                float dy = a.posV3.y - b.posV3.y;
+                return dx * dx + dy * dy <= NEAR_LEADER_SQR;
+            }
+            catch { return false; }
+        }
+
+        private static void ResetFollowProgress(long pActorId)
+        {
+            _stuck.Remove(pActorId);
+            _bestDist.Remove(pActorId);
         }
 
         // ═══════════ 战斗判定 ═══════════
@@ -357,6 +442,7 @@ namespace ZongFaZhiExt.Armies
         private static void ReleaseForCombat(Actor actor)
         {
             _released.Add(actor.getID());
+            ResetFollowProgress(actor.getID());
             ReleasedCombat++;
         }
 
@@ -438,7 +524,7 @@ namespace ZongFaZhiExt.Armies
                 if (_stuck.Count > 5000)
                 {
                     _stuck.Clear();
-                    _lastTile.Clear();
+                    _bestDist.Clear();
                     _released.Clear();
                 }
             }
@@ -449,15 +535,15 @@ namespace ZongFaZhiExt.Armies
         {
             _armies.Clear();
             _stuck.Clear();
-            _lastTile.Clear();
+            _bestDist.Clear();
             _released.Clear();
-            FollowTicks = ReleasedStuck = ReleasedCombat = 0;
+            FollowTicks = ReleasedStuck = ReleasedCombat = YieldedBoat = 0;
         }
 
         /// <summary>统计信息（调试用）。</summary>
         public static string Stat()
         {
-            return $"跟随 {FollowTicks} 次，卡住解禁 {ReleasedStuck}，战斗解禁 {ReleasedCombat}，" +
+            return $"跟随 {FollowTicks} 次，船任务让行 {YieldedBoat} 次，卡住解禁 {ReleasedStuck}，战斗解禁 {ReleasedCombat}，" +
                    $"跟踪军队 {_armies.Count} 支";
         }
     }

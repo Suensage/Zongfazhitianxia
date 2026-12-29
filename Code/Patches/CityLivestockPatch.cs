@@ -88,7 +88,16 @@ namespace Chinese_Name
                 try { goldNow = city.amount_gold; } catch { }
                 _showStat.Invoke(__instance, new object[]
                 {
-                    "金库", goldNow.ToString(), UiPalette.GoldHex, MetaType.None, -1L, false,
+                    "库存黄金", goldNow.ToString(), UiPalette.GoldHex, MetaType.None, -1L, false,
+                    "iconMoney", null, null, false
+                });
+
+                // 2026-12-25 全物财政：真正可用于工资/维护/纳税的是城账财政信用，不是仓库里的实体黄金。
+                int fiscalCredit = 0;
+                try { city.data.get("ext1_fiscal_credit", out fiscalCredit, 0); } catch { fiscalCredit = 0; }
+                _showStat.Invoke(__instance, new object[]
+                {
+                    "财政信用", Math.Max(0, fiscalCredit).ToString(), UiPalette.GoldHex, MetaType.None, -1L, false,
                     "iconMoney", null, null, false
                 });
 

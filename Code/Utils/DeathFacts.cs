@@ -23,7 +23,8 @@ internal static class DeathFacts
         DeathFact fact = new DeathFact
         {
             cause = ChronicleText.DeathCauseUnknown,
-            detail = pAttackType ?? string.Empty
+            detail = pAttackType ?? string.Empty,
+            attackType = pAttackType ?? string.Empty
         };
         if (pVictim == null || pVictim.data == null) return fact;
         try

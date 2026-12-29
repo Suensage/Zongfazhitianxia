@@ -457,10 +457,13 @@ namespace ZongFaZhiExt.Cities
 
         private static void CleanOrphanStronghold(City pCity, string pWhy)
         {
-            try
-            {
-                if (pCity == null || pCity.data == null) return;
-                string nm = "";
+        try
+        {
+            if (pCity == null || pCity.data == null) return;
+            // 据点清理先迁民、拆建筑再removeObject；在第一步之前先接管财政账户。
+            try { Kingdom oldK = pCity.kingdom; if (oldK != null && oldK.data != null) ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleBeforeExternalCleanup(oldK); } catch { }
+            ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleCityBeforeExternalCleanup(pCity);
+            string nm = "";
                 try { nm = pCity.name ?? "?"; } catch { }
 
                 City dest = NearestAnyNormalCity(pCity);
@@ -509,11 +512,45 @@ namespace ZongFaZhiExt.Cities
                 }
                 catch { }
 
-                World.world.cities.removeObject(pCity);
-                OrphansCleaned++;
+                // 2026-12-24：无主据点清理此前没有本纪/实录；城亡须留史（移除前取原王国，避免 Hook 兜底只写「城废」）。
+            try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.Record(pCity.kingdom, pCity, "orphan"); } catch { }
+            World.world.cities.removeObject(pCity);
+            RefreshSmoothCityBordersAfterRemoval();
+            OrphansCleaned++;
                 ExtLog.Info($"Stronghold: [{nm}] 无主据点清理（{pWhy}）→ 迁 {moved} 单位至 [{(dest != null ? dest.name : "?")}] 并移除（拆建筑 {demolished}）");
             }
             catch (Exception e) { ExtLog.Warn("Stronghold.CleanOrphanStronghold: " + e.Message); }
+        }
+
+        /// <summary>
+        /// 2026-12-29 实机报错修：同一帧清理郢都/辽东两座无主据点后，SmoothBorders.CityBorderMap
+        /// 的红绘在Scan(0.15s间隔)前处理了dirtyEdges，colors里仍引用已被removeObject的City，
+        /// Edge执行 entry.City.id / adjacent.City.id 抛NullReferenceException。
+        /// 该缓存是SB私有实现，这里不修改SB源码；仅当它已加载时反射调用它自己的Scan，
+        /// 立刻把已毁城的zone source/颜色索引归零并入reshape，令下一帧先Shape清零owner再算边。
+        /// 无SB、无CityBorderMap或Scan改名都静默降级，绝不影响删城主流程。
+        /// </summary>
+        internal static void RefreshSmoothCityBordersAfterRemoval()
+        {
+            try
+            {
+                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int ai = 0; ai < assemblies.Length; ai++)
+                {
+                    Assembly assembly = assemblies[ai];
+                    if (assembly == null) continue;
+                    Type mapType = null;
+                    try { mapType = assembly.GetType("SmoothBorders.CityBorderMap", false); } catch { }
+                    if (mapType == null) continue;
+                    MethodInfo scan = mapType.GetMethod("Scan", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (scan != null) scan.Invoke(null, null);
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                try { ExtLog.Debug("Stronghold.RefreshSmoothCityBordersAfterRemoval: " + e.Message); } catch { }
+            }
         }
 
         // ═══════════ ⑤ 据点脱离 → 先转普通农耕城 ═══════════
@@ -738,6 +775,9 @@ namespace ZongFaZhiExt.Cities
         /// <summary>从本国其他城市抽调战士补驻军（每次最多补到 GARRISON_CAP=20；来源城至少留 1 个守军）。</summary>
         private static void FillGarrison(Kingdom pKingdom, City pCity)
         {
+            // 先纠正旧档/旧年留下的错籍：驻军城已是据点，军籍却还挂在原籍主军。
+            RecallMisassignedGarrison(pCity);
+
             int cur = 0;
             try { cur = pCity.countWarriors(); } catch { }
             int need = GARRISON_CAP - cur;
@@ -773,6 +813,13 @@ namespace ZongFaZhiExt.Cities
                         if (!a.isWarrior()) continue;
                         // 2026-12-22：旁路军/中央军（国家常备军）不被据点抽走当驻军（否则中央军会被从都城抽空、军志/從征也记不上）
                         if (a.army != null && ZongFaZhiExt.Armies.AuxArmySystem.IsAux(a.army)) continue;
+                        // 已是别城主军的在册成员（异常残留）不在此再抽；由对应城/本城归编处理。
+                        try
+                        {
+                            City armyCity = a.army == null ? null : a.army.getCity();
+                            if (armyCity != null && armyCity != src) continue;
+                        }
+                        catch { }
                         if (pKingdom.king != null && ReferenceEquals(a, pKingdom.king)) continue;
                         if (src.leader != null && ReferenceEquals(a, src.leader)) continue;
                         cands.Add(a);
@@ -784,6 +831,9 @@ namespace ZongFaZhiExt.Cities
                         try
                         {
                             cands[i].joinCity(pCity);
+                            // joinCity 只改城市隶属，不改 Actor.army。随军籍一并转回据点本城军：
+                            // 已有本城军则归编；还没有本城军则先解除原主军军籍，留作本城战士待原版建军。
+                            AttachToStrongholdArmy(cands[i], pCity);
                             moved++;
                         }
                         catch { }
@@ -804,6 +854,85 @@ namespace ZongFaZhiExt.Cities
             {
                 ExtLog.Info($"Stronghold: [{pCity.name}] 驻军 {cur} → {cur + totalMoved} / {GARRISON_CAP}（从本国其他城市抽调）");
             }
+        }
+
+        /// <summary>
+        /// 据点本城军：只认 City.army 的主军，且绝不能是旁路/中央常备军。
+        /// </summary>
+        private static Army StrongholdArmy(City pCity)
+        {
+            try
+            {
+                Army army = pCity == null ? null : pCity.army;
+                if (army == null || army.data == null || army.isRekt()
+                    || ZongFaZhiExt.Armies.AuxArmySystem.IsAux(army)) return null;
+                return army;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// 把已改籍到据点的原主军战士转入本城军；若暂时还没本城军，先从原主军除籍，
+        /// 防止其继续被原主军的队长/行军调走。只动普通主军，旁路/中央常备军已在前置排除。
+        /// </summary>
+        private static void AttachToStrongholdArmy(Actor pActor, City pCity)
+        {
+            if (pActor == null || pActor.data == null) return;
+            try
+            {
+                Army old = pActor.army;
+                Army target = StrongholdArmy(pCity);
+                if (ReferenceEquals(old, target)) return;
+                if (old != null && ZongFaZhiExt.Armies.AuxArmySystem.IsAux(old)) return;
+
+                pActor.setArmy(target);
+                if (!ReferenceEquals(pActor.army, target))
+                {
+                    ExtLog.Warn($"Stronghold: [{pCity.name}] 驻军归编失败 [{pActor.getName()}]（Army.setArmy 后军籍仍不符）");
+                    return;
+                }
+                // 原军若正由该人带队，交给原版补选队长；空军由 ArmyManager 原清理回收。
+                if (old != null) old.checkCaptainRemoval(pActor);
+            }
+            catch (Exception e)
+            {
+                ExtLog.Warn($"Stronghold: [{pCity.name}] 驻军归编异常 [{pActor.getName()}]：{e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 旧档里 FillGarrison 过去只 joinCity，留下「city=据点、army=原籍主军」的错籍。
+        /// 每年据点检查时逐人把这些人收归本城军（没有本城军则先除原军籍）。只读选人，不改旁路/中央军。
+        /// </summary>
+        private static void RecallMisassignedGarrison(City pCity)
+        {
+            int reused = 0, detached = 0;
+            try
+            {
+                IEnumerable<Actor> units = pCity.getUnits();
+                if (units == null) return;
+                Army target = StrongholdArmy(pCity);
+                foreach (Actor a in units)
+                {
+                    if (a == null || a.data == null || a.isRekt() || !a.isAlive() || !a.isWarrior()) continue;
+                    Army old = a.army;
+                    if (old == null || ReferenceEquals(old, target)) continue;
+                    if (ZongFaZhiExt.Armies.AuxArmySystem.IsAux(old)) continue;
+                    try
+                    {
+                        a.setArmy(target);
+                        if (!ReferenceEquals(a.army, target)) continue;
+                        old.checkCaptainRemoval(a);
+                        if (target != null) reused++; else detached++;
+                    }
+                    catch (Exception e) { ExtLog.Debug("Stronghold.RecallMisassignedGarrison: " + e.Message); }
+                }
+                if (reused > 0)
+                    ExtLog.Info($"Stronghold: [{pCity.name}] 驻军归编 → {reused} 人从原主军转入本城军");
+                if (detached > 0)
+                    ExtLog.Info($"Stronghold: [{pCity.name}] 驻军待建本城军 → {detached} 人解除原主军军籍（仍为本城战士，原版建军时入本城军）");
+            }
+            catch (Exception e) { ExtLog.Debug("Stronghold.RecallMisassignedGarrison: " + e.Message); }
         }
 
         /// <summary>居民（非战士）超 10 的部分迁往本国最近的其它城市。</summary>
@@ -1505,11 +1634,13 @@ namespace ZongFaZhiExt.Cities
         }
 
         /// <summary>废弃据点：军队撤回首都、居民迁回最近城市、拆建筑、移除城市。</summary>
-        private static bool AbandonStronghold(Kingdom pKingdom, City pCity, string pWhy)
+    private static bool AbandonStronghold(Kingdom pKingdom, City pCity, string pWhy)
+    {
+        try
         {
-            try
-            {
-                City target = FindTargetCity(pKingdom, pCity);
+            // 本国仍有普通城，只结算这座即将废弃的据点，不提前动王国国库。
+            if (pCity != null && pCity.data != null) ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleCityBeforeExternalCleanup(pCity);
+            City target = FindTargetCity(pKingdom, pCity);
                 if (target == null)
                 {
                     ExtLog.Info($"Stronghold: [{pCity.name}] 需要废弃，但本国没有其他城市可撤 → 暂不废弃");
@@ -1585,9 +1716,12 @@ namespace ZongFaZhiExt.Cities
                 string civName = target.name;
 
                 // 4) 移除城市（原版唯一入口）
-                World.world.cities.removeObject(pCity);
+                // 2026-12-24：下面 StrongholdAbandoned 已有专门史笔，先打凭证防 removeObject 兜底钩子重复写。
+            try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.MarkRecorded(pCity); } catch { }
+            World.world.cities.removeObject(pCity);
+            RefreshSmoothCityBordersAfterRemoval();
 
-                Abandoned++;
+            Abandoned++;
                 ExtLog.Info($"Stronghold: [{cname}] 废弃（{pWhy}）→ 军队 {army} 撤回 [{armyName}]，居民 {civ} 迁回 [{civName}]，拆建筑 {demolished}");
 
                 // 史官：弃据点

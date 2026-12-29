@@ -77,9 +77,10 @@ namespace ZongFaZhiExt.Patches
 
             try
             {
-                List<GeoRegion.Area> areas = GeoRegionMapPainter.Areas;
-                if (areas == null || areas.Count == 0)
-                    areas = GeoRegion.GetShared(GeoRegion.WorldLand());
+                // 旧档重载后先校验世界身份；不能直接信任 Painter 的跨档缓存。
+                // GetShared 自带地形指纹失效，Painter.Areas 可能还是上一张新开图的划分。
+                GeoRegionMapPainter.EnsureWorldConsistent("BriefingScale");
+                List<GeoRegion.Area> areas = GeoRegion.GetShared(GeoRegion.WorldLand());
                 if (areas == null || areas.Count == 0) return;
 
                 Type tSnap = __result.GetType();

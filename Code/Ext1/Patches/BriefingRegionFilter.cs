@@ -330,7 +330,9 @@ namespace ZongFaZhiExt.Patches
         {
             try
             {
-                List<GeoRegion.Area> a = GeoRegionMapPainter.Areas;
+                // 始终取按当前世界校验过的共享大区；旧档重载后 Painter.Areas 可能是旧图残留。
+                GeoRegionMapPainter.EnsureWorldConsistent("BriefingFilter");
+                List<GeoRegion.Area> a = GeoRegion.GetShared(GeoRegion.WorldLand());
                 if (a != null && a.Count > 0) return a;
             }
             catch { }

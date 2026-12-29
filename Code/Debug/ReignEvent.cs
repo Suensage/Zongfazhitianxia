@@ -25,6 +25,7 @@ internal sealed class ReignEvent
     public const string REVOLT = "revolt";         // 内乱：叛乱 / 内战 / 篡位 / 割据
     public const string LAW = "law";               // 法理：入继 / 过继 / 复国 / 立储
     public const string PEOPLE = "people";         // 人口：大迁徙 / 暴增 / 流亡
+    public const string FISCAL = "fiscal";         // 财政：积欠 / 旧账逃兵 / 实补清偿（扩展模块 2026-12-29）
     public const string BOOK = "book";             // 个人：君主著书
     public const string PLOT = "plot";             // 个人：创制 / 战盟 / 仪轨 / 构乱
 

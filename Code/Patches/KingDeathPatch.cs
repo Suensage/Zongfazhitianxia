@@ -76,8 +76,13 @@ public class KingDeathPatch : IPatch
             {
                 if (__state.tracksDeathAffiliation)
                 {
-                    try { LineageLedger.RecordDeathAffiliation(__state.actorId, __state.kingdomIdAtDeath); }
-                    catch (Exception e) { Debug.LogWarning("[CN_Lineage] 死亡国属落账失败：" + e.Message); }
+                try { LineageLedger.RecordDeathAffiliation(__state.actorId, __state.kingdomIdAtDeath); }
+                catch (Exception e) { Debug.LogWarning("[CN_Lineage] 死亡国属落账失败：" + e.Message); }
+                }
+                if (__state.tracksDeathAffiliation)
+                {
+                    try { LineageLedger.RecordActorDeath(__state.actorId, __state.fact); }
+                    catch (Exception e) { Debug.LogWarning("[CN_Chronicle] 人物死因落账失败：" + e.Message); }
                 }
                 try { ArmyHistoryService.ObserveDeath(__state.actorId, __state.armyId, __state.fact.year); }
                 catch (Exception e) { Debug.LogWarning("[CN_Lineage] 军志死亡取证失败：" + e.Message); }

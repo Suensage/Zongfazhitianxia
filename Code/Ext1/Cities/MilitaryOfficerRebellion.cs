@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -139,7 +139,9 @@ namespace ZongFaZhiExt.Cities
                 int gap = tier == CityTier.Jimi ? GAP_JIMI : GAP_DIRECT_VASSAL;
                 int boundary = TierBoundary(tier);
 
-                if (nat > boundary - gap)
+            // 2026-12-29：实欠旧账放宽都尉起事的归化门槛，最多12点；无债国完全不变。
+            int arrearsGate = ZongFaZhiExt.Economy.FiscalArrearsLedger.OfficerGateRelief(kingdom);
+            if (nat > boundary - gap + arrearsGate)
                 {
                     if (ExtLog.Verbose)
                         ExtLog.Debug($"OfficerRebellion: {pCity.name} 归化度 {nat} 未低于 {boundary - gap}，都尉不反");
@@ -154,8 +156,10 @@ namespace ZongFaZhiExt.Cities
                 _lastTry[pCity.getID()] = year;
 
                 // ── 概率判定 ──
-                float x = PhaseBonus(kingdom);
-                float roll = UnityEngine.Random.Range(0f, 100f);
+            float x = PhaseBonus(kingdom);
+            int arrearsBonus = ZongFaZhiExt.Economy.FiscalArrearsLedger.OfficerChanceBonusPercent(kingdom);
+            if (arrearsBonus > 0) x = Math.Min(98f, x + arrearsBonus);
+            float roll = UnityEngine.Random.Range(0f, 100f);
 
                 if (roll >= x)
                 {
@@ -165,8 +169,9 @@ namespace ZongFaZhiExt.Cities
                     return;
                 }
 
-                ExtLog.Info($"OfficerRebellion: {pCity.name} 都尉 {officer.getName()} " +
-                            $"归化度 {nat}（门槛 {boundary - gap}）→ 触发（{x:F0}%）");
+            if (arrearsBonus > 0) ZongFaZhiExt.Economy.FiscalArrearsLedger.OfficerCoupTriggersWithArrears++;
+            ExtLog.Info($"OfficerRebellion: {pCity.name} 都尉 {officer.getName()} " +
+                $"归化度 {nat}（门槛 {boundary - gap}，欠账放宽{arrearsGate}）→ 触发（{x:F0}%{ (arrearsBonus > 0 ? "，含欠饷+" + arrearsBonus + "%" : "") }）");
 
                 // ── 分支：同谋（夫妻 / 挚友 / 同氏族）→ 教唆；否则 决斗 ──
                 bool isFriend = IsConfidant(officer, leader);

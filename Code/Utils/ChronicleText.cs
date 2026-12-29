@@ -844,6 +844,62 @@ public static class ChronicleText
         return DeathCauseWord(pCause);
     }
 
+    /// <summary>原版 AttackType 的文言名；列传里横死者的正文用其原版细分措辞。</summary>
+    public static string VanillaDeathLabel(string pAttackType)
+    {
+        switch ((pAttackType ?? string.Empty).Trim())
+        {
+            case "Age": return "寿终";
+            case "Starvation": return "饿毙";
+            case "Eaten": return "遭噬";
+            case "Plague": return "罹疫";
+            case "Poison": return "中毒";
+            case "Infection": return "染疾";
+            case "Tumor": return "生瘤";
+            case "Acid": return "酸蚀";
+            case "Fire": return "焚毙";
+            case "Divine": return "神殛";
+            case "Weapon": return "兵殁";
+            case "Gravity": return "坠毙";
+            case "Drowning": return "溺毙";
+            case "Water": return "没顶";
+            case "Explosion": return "爆毙";
+            case "Other": return "他故";
+            case "Metamorphosis": return "化异";
+            case "Smile": return "笑毙";
+            case "AshFever": return "烬疫";
+            case "None": return "无考";
+            default: return string.Empty; // 未来新增或失载的枚举：显示时原样回退，不擅造词
+        }
+    }
+
+    /// <summary>
+    /// 列传普通死者的正文谓语：把死因直接写成史传句子，不加括号注记。
+    /// 被杀三体仍分开：战殁=殁于阵、兵害=为兵所害、被弑=遇弑；
+    /// 原版 AttackType.Weapon 只是原始取证键，不能再把三体并成一个词。
+    /// </summary>
+    public static string CommonerDeathPhrase(string pCause, string pFoe, string pAttackType)
+    {
+        string cause = (pCause ?? string.Empty).Trim();
+        if (cause == DeathCauseNatural) return "寿终";
+        if (cause == DeathCauseSlain) return "遇弑";
+        if (cause == DeathCauseBattle) return "殁于阵";
+        if (cause == DeathCauseRaid) return "为兵所害";
+        if (cause == DeathCausePlague) return "罹疫而卒";
+        if (cause == DeathCauseIllness) return "病殁";
+        if (cause == DeathCauseBeast)
+        {
+            string word = DeathCauseWord(cause, pFoe);
+            return word.Length == 0 || word == DeathCauseBeast ? "遭兽害而卒" : "遭" + word + "而卒";
+        }
+        if (cause == DeathCauseViolent)
+        {
+            string word = VanillaDeathLabel(pAttackType);
+            return word.Length > 0 ? word : "横死";
+        }
+        return "卒";
+    }
+
     /// <summary>称谓：谥号王号 + 姓名；缺一留一，全缺写「其君」。</summary>
     private static string Subject(string pFormalTitle, string pRecordedName)
     {

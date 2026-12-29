@@ -35,16 +35,23 @@ namespace ZongFaZhiExt.Patches
         private const string ButtonId = "ext1_surname_entry";   // 姓氏谱系
         private const string RegionButtonId = "ext1_region_entry"; // 查看大区
         private const string OverlayButtonId = "ext1_overlay_toggle"; // 显示大区（开关）
+        private const string KingdomStateButtonId = "ext1_kingdom_state_entry"; // 王国状态（经济）
 
-        /// <summary>优先用本体自带的图标，找不到就退回游戏原生图标。</summary>
-        private static readonly string[] IconCandidates =
+        // 2026-12-29: these four entries are Ext1-only features. Use only our own RD Flow icons;
+        // never fall back to ZongFaZhi's original icons or vanilla game icons.
+        private const string CustomIconDir = "ui/Icons/ext1_custom/";
+
+        private static Sprite ResolveCustomIcon(string pId)
         {
-            "ui/Icons/patriarchal_tab/iconTabTimeline",
-            "ui/Icons/patriarchal_tab/iconTabBriefing",
-            "ui/Icons/iconKings",
-            "ui/Icons/iconKingdomList",
-            "ui/Icons/iconCulture"
-        };
+            try
+            {
+                Sprite s = SpriteTextureLoader.getSprite(CustomIconDir + pId);
+                if (s != null) return s;
+                ExtLog.Warn("SurnameTab: Ext1原创图标未加载 " + CustomIconDir + pId);
+            }
+            catch (Exception e) { ExtLog.Warn("SurnameTab: 读取Ext1原创图标失败 " + pId + ": " + e.Message); }
+            return null;
+        }
 
         public static void Install()
         {
@@ -105,7 +112,8 @@ namespace ZongFaZhiExt.Patches
             bool surnameDone = tab.transform.Find(ButtonId) != null;
             bool overlayDone = tab.transform.Find(OverlayButtonId) != null;
             bool regionDone = tab.transform.Find(RegionButtonId) != null;
-            if (surnameDone && overlayDone && regionDone)
+            bool kingdomStateDone = tab.transform.Find(KingdomStateButtonId) != null;
+            if (surnameDone && overlayDone && regionDone && kingdomStateDone)
             {
                 ExtLog.Debug("SurnameTab: 底栏按钮均已存在");
                 return true;
@@ -113,15 +121,17 @@ namespace ZongFaZhiExt.Patches
 
             try
             {
-                Sprite icon = ResolveIcon();
+                Sprite icon = null;
 
                 if (!surnameDone)
                 {
+                    icon = ResolveCustomIcon("iconExt1Lineage");
+                    if (icon == null) return false;
                     PowerButton b1 = PowerButtonCreator.CreateSimpleButton(
                         ButtonId, OnClick, icon, tab.transform);
                     if (b1 != null)
                     {
-                        SetupTip(b1, "姓氏谱系", "查看各姓氏人口与所属政权");
+                        SetupTip(b1, "姓氏谱系", "查看各姓氏人口、主要人物与所属政权；点击人物行可在地图上定位。");
                         InvokeExtension("AddPowerButton", tab, b1);
                         ExtLog.Info("SurnameTab: 姓氏谱系按钮已加入底栏");
                     }
@@ -129,11 +139,13 @@ namespace ZongFaZhiExt.Patches
 
                 if (!overlayDone)
                 {
+                    icon = ResolveCustomIcon("iconExt1RegionOverlay");
+                    if (icon == null) return false;
                     PowerButton b2 = PowerButtonCreator.CreateSimpleButton(
-                        OverlayButtonId, OnOverlayToggle, ResolveOverlayIcon() ?? icon, tab.transform);
+                        OverlayButtonId, OnOverlayToggle, icon, tab.transform);
                     if (b2 != null)
                     {
-                        SetupTip(b2, "显示大区", "在地图上按地理大区着色（再次点击关闭）");
+                        SetupTip(b2, "显示大区", "在地图上按天下大区着色，便于观察地理格局；再次点击关闭。");
                         InvokeExtension("AddPowerButton", tab, b2);
                         ExtLog.Info("SurnameTab: 显示大区开关已加入底栏");
                     }
@@ -141,13 +153,29 @@ namespace ZongFaZhiExt.Patches
 
                 if (!regionDone)
                 {
+                    icon = ResolveCustomIcon("iconExt1RegionList");
+                    if (icon == null) return false;
                     PowerButton b3 = PowerButtonCreator.CreateSimpleButton(
-                        RegionButtonId, OnRegionClick, ResolveRegionIcon() ?? icon, tab.transform);
+                        RegionButtonId, OnRegionClick, icon, tab.transform);
                     if (b3 != null)
                     {
-                        SetupTip(b3, "查看大区", "查看大区列表与势力详情");
+                        SetupTip(b3, "查看大区", "打开天下大区，查看各大区的人口、城池与势力详情。");
                         InvokeExtension("AddPowerButton", tab, b3);
                         ExtLog.Info("SurnameTab: 查看大区按钮已加入底栏");
+                    }
+                }
+
+                if (!kingdomStateDone)
+                {
+                    icon = ResolveCustomIcon("iconExt1KingdomState");
+                    if (icon == null) return false;
+                    PowerButton b4 = PowerButtonCreator.CreateSimpleButton(
+                        KingdomStateButtonId, OnKingdomStateClick, icon, tab.transform);
+                    if (b4 != null)
+                    {
+                        SetupTip(b4, "王国状态", "打开王国财政总览：查看现存王国的人口、国库、居民储蓄、税入、贫富差距与王朝阶段。");
+                        InvokeExtension("AddPowerButton", tab, b4);
+                        ExtLog.Info("SurnameTab: 王国状态按钮已加入底栏");
                     }
                 }
 
@@ -155,7 +183,8 @@ namespace ZongFaZhiExt.Patches
 
                 bool allThere = tab.transform.Find(ButtonId) != null &&
                                 tab.transform.Find(OverlayButtonId) != null &&
-                                tab.transform.Find(RegionButtonId) != null;
+                                tab.transform.Find(RegionButtonId) != null &&
+                                tab.transform.Find(KingdomStateButtonId) != null;
                 return surnameDone || overlayDone || regionDone || allThere;
             }
             catch (Exception e)
@@ -179,36 +208,22 @@ namespace ZongFaZhiExt.Patches
             }
         }
 
-        private static Sprite ResolveOverlayIcon()
-        {
-            string[] candidates =
-            {
-                "ui/Icons/iconMap",
-                "ui/Icons/iconWorld",
-                "ui/Icons/iconKingdomList",
-                "ui/Icons/patriarchal_tab/iconTabTimeline",
-            };
-            foreach (string p in candidates)
-            {
-                try
-                {
-                    Sprite s = SpriteTextureLoader.getSprite(p);
-                    if (s != null) return s;
-                }
-                catch { }
-            }
-            return null;
-        }
-
         private static void SetupTip(PowerButton pButton, string pTitle, string pDesc)
         {
             TipButton tip = pButton.GetComponent<TipButton>();
-            if (tip == null) return;
-            tip.textOnClick = pTitle;
-            tip.textOnClickDescription = pDesc;
-            tip.text_description_2 = string.Empty;
-            tip.text_override_non_steam = string.Empty;
-            tip.description_override_non_steam = string.Empty;
+            if (tip != null)
+            {
+                // Keep the original fields populated, but do not rely on the cloned NML template's hover wiring.
+                tip.showOnClick = true;
+                tip.textOnClick = pTitle;
+                tip.textOnClickDescription = pDesc;
+                tip.text_description_2 = string.Empty;
+                tip.text_override_non_steam = string.Empty;
+                tip.description_override_non_steam = string.Empty;
+            }
+            // 2026-12-29: TipButton hover did not appear on the cloned PowerButtons in live run.
+            // Use the same original-mod Tooltip bridge already used by its working hover rows.
+            Chinese_Name.ui.kit.UiRowTip.Attach(pButton.gameObject, pTitle, pDesc);
         }
 
         private static void OnRegionClick()
@@ -229,26 +244,22 @@ namespace ZongFaZhiExt.Patches
             }
         }
 
-        private static Sprite ResolveRegionIcon()
+        private static void OnKingdomStateClick()
         {
-            string[] candidates =
+            try
             {
-                "ui/Icons/patriarchal_tab/iconTabTimeline",
-                "ui/Icons/iconMap",
-                "ui/Icons/iconBookMap",
-                "ui/Icons/iconKingdomList",
-                "ui/Icons/iconWorld",
-            };
-            foreach (string p in candidates)
-            {
-                try
+                CanvasMain main = CanvasMain.instance;
+                if (main == null || main.canvas_windows == null)
                 {
-                    Sprite s = SpriteTextureLoader.getSprite(p);
-                    if (s != null) return s;
+                    TryToast("窗口尚未就绪，请进入世界后重试。");
+                    return;
                 }
-                catch { }
+                KingdomStateWindow.Open(main.canvas_windows.transform);
             }
-            return null;
+            catch (Exception e)
+            {
+                ExtLog.Warn("SurnameTab: 打开王国状态失败 " + e.Message);
+            }
         }
 
         /// <summary>
@@ -294,22 +305,6 @@ namespace ZongFaZhiExt.Patches
             {
                 ExtLog.Debug("SurnameTab: 扩展方法 " + pMethod + " 调用失败 " + (e.InnerException ?? e).Message);
             }
-        }
-
-        private static Sprite ResolveIcon()
-        {
-            foreach (string path in IconCandidates)
-            {
-                try
-                {
-                    Sprite s = SpriteTextureLoader.getSprite(path);
-                    if (s != null) return s;
-                }
-                catch
-                {
-                }
-            }
-            return null;
         }
 
         private static void OnClick()

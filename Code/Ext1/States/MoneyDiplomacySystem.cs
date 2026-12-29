@@ -175,7 +175,7 @@ namespace ZongFaZhiExt.States
         {
             return $"赔款 {ReparationsCount} 笔/已付 {ReparationsPaid} gold/违约 {ReparationsDefaulted}；" +
                    $"求和 成 {PeaceOffersAccepted}/拒 {PeaceOffersRejected}（和议金 {PeaceGold}）；" +
-                   $"援助 {AidEvents} 次；赠礼 {Gifts} 次/{GiftGold} gold；军费 {WarCost}（粮抵 {WarFoodGold} gold/{WarFoodUnits} 粮），逃兵 {Deserters}；运输损耗 {TransferLossGold} gold；和约拦战 {BlockedWars}；{WarAmbitionSystem.Stat()}；{PeaceTalksSystem.Stat()}" + SafetyGuard.Stat();
+                   $"援助 {AidEvents} 次；赠礼 {Gifts} 次/{GiftGold} gold；军费财政信用 {WarCost}（2026-12-25 起全额回流居民；旧粮抵字段 {WarFoodGold}/{WarFoodUnits} 已停用），逃兵 {Deserters}；运输损耗 {TransferLossGold} gold；和约拦战 {BlockedWars}；{WarAmbitionSystem.Stat()}；{PeaceTalksSystem.Stat()}" + SafetyGuard.Stat();
         }
 
         // ═══════════ 安装 ═══════════
@@ -252,9 +252,11 @@ namespace ZongFaZhiExt.States
                 _year = year;
                 if (year <= 0) return;
 
-                PerfProbe.Run("Money.DiagWars", () => { DiagWars(); }, "Money.DiagWars: ");
-                PerfProbe.Run("Money.Reparations", () => { TickReparations(year); }, "Money.TickReparations: ");
-                PerfProbe.Run("Money.PeaceOffers", () => { PeaceTalksSystem.Tick(year); }, "Money.PeaceOffers: ");
+            PerfProbe.Run("Money.DiagWars", () => { DiagWars(); }, "Money.DiagWars: ");
+            PerfProbe.Run("Money.Reparations", () => { TickReparations(year); }, "Money.TickReparations: ");
+            PerfProbe.Run("Money.Grudge", () => { GrudgeSystem.Tick(year); }, "Money.Grudge: ");
+            PerfProbe.Run("Money.PeaceOffers", () => { PeaceTalksSystem.Tick(year); }, "Money.PeaceOffers: ");
+                PerfProbe.Run("Money.Epidemic", () => { EpidemicSystem.Tick(year); }, "Money.Epidemic: ");
                 PerfProbe.Run("Money.Ambition", () => { WarAmbitionSystem.Tick(year); }, "Money.Ambition: ");
                 PerfProbe.Run("Money.Aid", () => { TickAid(year); }, "Money.TickAid: ");
                 PerfProbe.Run("Money.Gifts", () => { TickGifts(year); }, "Money.TickGifts: ");
@@ -798,32 +800,22 @@ namespace ZongFaZhiExt.States
                 int feeCap = Math.Max(WAR_FEE_MIN_CAP, Mathf.RoundToInt(wealthNow * WAR_FEE_WEALTH_CAP_RATIO));
                 if (fee > feeCap) fee = feeCap;
 
-                // 2026-12-18：军粮折饷 —— 粮最多抵 90% 军费（1 粮 = 1 gold；只抵余粮、留口粮、排除据点）
-                int foodUse = 0;
-                int maxByFood = (int)Math.Floor(fee * FOOD_COVER_MAX / Math.Max(0.01f, FOOD_PER_GOLD));
-                try { foodUse = TakeGrain(k, maxByFood); } catch { foodUse = 0; }
-                if (foodUse > 0) { WarFoodGold += foodUse; WarFoodUnits += foodUse; }
-                int feeGold = fee - foodUse;
-                if (feeGold < 0) feeGold = 0;
-
-                // 军费金币部分：优先国库（交易税/田赋入），不足再扣各城金库（留底 5）
-                int fromTreasury = 0;
-                try { fromTreasury = ZongFaZhiExt.Economy.EconomySystem.TakeTreasury(k, feeGold); } catch { fromTreasury = 0; }
-                int taken = fromTreasury + TakeGold(k, feeGold - fromTreasury, WAR_FEE_KEEP_PER_CITY);
+                // 2026-12-25 全物财政：军费是财政信用支出（国库→城账），实付部分按人口转给本国居民；
+                // 不再从城库扣实体粮/金币后销毁。军粮仍由居民用工资/信用买粮的真实消费落地。
+                int feeCredit = fee;
+                int taken = 0;
+                try { taken = ZongFaZhiExt.Economy.FiscalCreditSystem.PayNationalExpense(k, feeCredit, WAR_FEE_KEEP_PER_CITY, "战费"); } catch { taken = 0; }
                 WarCost += taken;
 
-                if (taken < feeGold)
+                if (taken < feeCredit)
                 {
-                    int shortfall = feeGold - taken;
+                    int shortfall = feeCredit - taken;
                     int deserters = shortfall / WAR_FEE_DESERT_PER_GOLD;
                     int maxDesert = Math.Max(0, warriors / 3);
                     if (deserters > maxDesert) deserters = maxDesert;
                     int defected = DemoteWarriors(k, deserters);
                     Deserters += defected;
-                    if (foodUse > 0)
-                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 粮抵 {foodUse} gold（粮 {foodUse} 单位）→ 只扣金 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
-                    else
-                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 只扣到 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
+                    ExtLog.Info($"Money: [{k.name}] 军费 {fee} 财政信用（战士 {warriors} 人）→ 实付并回流居民 {taken}（缺 {shortfall}）→ 逃兵 {defected} 人");
                     if (defected > 0)
                     {
                         int lastChron = 0;
@@ -835,12 +827,9 @@ namespace ZongFaZhiExt.States
                         }
                     }
                 }
-                else if (taken > 0 || foodUse > 0)
+                else if (taken > 0)
                 {
-                    if (foodUse > 0)
-                        ExtLog.Info($"Money: [{k.name}] 军费 {fee} gold（战士 {warriors} 人）→ 粮抵 {foodUse} gold（粮 {foodUse} 单位）→ 实扣金 {taken}（国库 {fromTreasury} + 各城金库 {taken - fromTreasury}）");
-                    else
-                        ExtLog.Info($"Money: [{k.name}] 军费 {taken} gold（战士 {warriors} 人；国库 {fromTreasury} + 各城金库 {taken - fromTreasury}）");
+                    ExtLog.Info($"Money: [{k.name}] 军费 {fee} 财政信用（战士 {warriors} 人）→ 实付并回流居民 {taken}");
                 }
             }
         }

@@ -1,4 +1,4 @@
-﻿namespace Chinese_Name.constants;
+namespace Chinese_Name.constants;
 
 using System.Collections.Generic;
 using Chinese_Name.utils;
@@ -90,8 +90,21 @@ public static class LineageRules
     public const decimal DYNASTY_PHASE_RECOVERY_RATIO = .85m;
     public const decimal DYNASTY_PHASE_REVIVAL_CHANGE = .15m;
     public const decimal DYNASTY_PHASE_PROSPERITY_RATIO = .95m;
-    public const decimal DYNASTY_PHASE_PROSPERITY_CHANGE = .20m;
-    public const decimal DYNASTY_PHASE_STABLE_CHANGE = .05m;
+        public const decimal DYNASTY_PHASE_PROSPERITY_CHANGE = .20m;
+        public const decimal DYNASTY_PHASE_STABLE_CHANGE = .05m;
+        // 2026-12-26 王朝周期律合流：绅权压力E、财政困窘H均为千分数（0..1000）。
+        // 只作为既有土地/人口阶段的补充成因；平定期/观察/承袭不直接按财政改阶段。
+        public const int DYNASTY_PHASE_FISCAL_DECLINE_ELITE = 700;
+        public const int DYNASTY_PHASE_FISCAL_DECLINE_DISTRESS = 400;
+        public const int DYNASTY_PHASE_FISCAL_CRISIS_ELITE = 800;
+        public const int DYNASTY_PHASE_FISCAL_CRISIS_DISTRESS = 650;
+        public const int DYNASTY_PHASE_FISCAL_REVIVAL_ELITE = 600;
+        public const int DYNASTY_PHASE_FISCAL_REVIVAL_DISTRESS = 300;
+        // 2026-12-27 数值平衡第四轮：严重财政困窘可不等高E独立触发；原双门槛保留为更早的预警通道。
+        // 2026-12-27 更长盘实机：H最高510但只96–97两年，次年补清欠款即回0；严重通道仍未触发。
+        // 独立通道采用原衰落困窘线400，并允许前一年H达标延续当年候选；仍累计3年才确认，不是立即改阶段。
+        public const int DYNASTY_PHASE_FISCAL_SEVERE_DECLINE_STRESS = 400;
+        public const int DYNASTY_PHASE_FISCAL_SEVERE_CRISIS_STRESS = 850;
 
     // ── 氏族家风（分则 T8）：权重、定风/更易门槛与成员微调 ────
     public const int ETHOS_MIN_YEARS = 80;
@@ -440,15 +453,17 @@ public static class LineageRules
     // ── 真实寿命（2026-11-20 用户裁决）────────────────────────────
     // 开：一切人形亚种的 lifespan 夹到 [MIN, MAX]，上帝造种族时不再掷出 5 / 150 这类跳变；
     // 关：完全恢复原版随机。配置项是 SWITCH（default_config.json 的「寿命与人口」组）。
+    // 2026-12-24 用户裁定：基础寿限50–65；特质/门第仍可加成，四个可玩人种的最终寿限封顶70。
     public static bool REALISTIC_LIFESPAN = true;
-    public static readonly float REALISTIC_LIFESPAN_MIN = 70f;
-    public static readonly float REALISTIC_LIFESPAN_MAX = 85f;
+    public static readonly float REALISTIC_LIFESPAN_MIN = 50f;
+    public static readonly float REALISTIC_LIFESPAN_MAX = 65f;
+    public static readonly float REALISTIC_EFFECTIVE_LIFESPAN_CAP = 70f;
 
     // ── 老死窗口（2026-11-20 用户裁决：基准人类约八十岁寿终）────────
     // 过了 lifespan 不再按原版 sigmoid 慢慢爬（save2 实死均值 1.36 × 寿命 ≈ 一百岁），
     // 而是在 [lifespan, lifespan × (1+GRACE)] 内按幂曲线加速，到硬上限必死。
     // 人类 lifespan 75 → 窗口 75–81；精灵 150 → 150–162（按比例，不写死 80）。
-    public static readonly float OLD_AGE_GRACE = 0.08f;
+    public static readonly float OLD_AGE_GRACE = 0.06f;
     public static readonly float OLD_AGE_CURVE_POWER = 3f;
 
     // ── 婚姻身份特质（分则 T5.8 / T5.9，2026-11-20 用户裁决）────────

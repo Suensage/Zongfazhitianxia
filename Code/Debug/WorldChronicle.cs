@@ -111,6 +111,8 @@ internal static class WorldChronicle
     internal const int RankDiplomacy = 9;
     // 劫掠（扩展模块 劫掠系统）
     internal const int RankRaid = 10;
+    // 财政旧账（扩展模块 FiscalArrearsLedger）
+    internal const int RankFiscal = 11;
 
     /// <summary>按账本现算一本世界全史。无事件时返回空书（sections 为空、itemCount=0）。</summary>
     internal static WorldChronicleBook Build(int pCasualtyFactor = 1)
@@ -326,10 +328,20 @@ internal static class WorldChronicle
                 return;
 
             // 劫掠（扩展模块 劫掠系统写入）
-            case CountryEventKind.RaidSacked:
-                Add(pEntries, pEvent.year, RankRaid, NoteText(pEvent),
-                    pEvent.kingdomId, pEvent.relatedKingdomId);
-                return;
+        case CountryEventKind.RaidSacked:
+            Add(pEntries, pEvent.year, RankRaid, NoteText(pEvent),
+                pEvent.kingdomId, pEvent.relatedKingdomId);
+            return;
+        // 财政积欠、实补、偿清与遗债失载：note 是带国名的完整史句。
+        case CountryEventKind.FiscalArrearsBegan:
+        case CountryEventKind.FiscalArrearsDeserted:
+        case CountryEventKind.FiscalArrearsRepaid:
+        case CountryEventKind.FiscalArrearsCleared:
+        case CountryEventKind.FiscalArrearsExtinguished:
+        case CountryEventKind.FiscalArrearsRevolt:
+            Add(pEntries, pEvent.year, RankFiscal, NoteText(pEvent),
+                pEvent.kingdomId, pEvent.relatedKingdomId);
+            return;
         }
         // SplitOff / Renamed / CityLost / CityTaken / Note 一律不进全史。
     }

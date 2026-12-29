@@ -597,6 +597,9 @@ namespace ZongFaZhiExt.Cities
                 Kingdom k = null;
                 try { k = c.kingdom; } catch { }
                 if (k == null) return;
+                // 2026-12-26：nomads_human等野国不是文明国家；野人/动物城市不得写入国家性质、国号或商业建国奖励。
+                // 正常王国 k.wild=false且isCiv=true；流寇特殊国仍保留既有 IsBandit 处理。
+                try { if (k.wild || !k.isCiv()) return; } catch { return; }
 
                 // 是否「新国家首城」：除新城外，该国没有别的城
                 // （k.cities 可能还没刷新，所以数「除新城之外还有没有别的城」）

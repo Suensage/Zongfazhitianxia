@@ -16,7 +16,10 @@ namespace ZongFaZhiExt.States
     ///       失城比 = (开战城数 − 现城数)/开战城数；开战/参战时在 war.data 快照城数与首都
     ///   · 战意期望（Expectation）= max(0, 40 − 4×战龄 − 40×伤亡比)
     ///       → 只有 |score| ≥ 胜方期望，才谈得成（久战/伤亡大 → 期望下降 → 更容易停）
-    ///   · 四档条约（gap = |score|）：<20 白和；≥20 赔款；≥50 赔款+割城；≥80 赔款+称臣
+    ///   · 四档条约（gap = |score|，2026-12-24 重调）：<20 白和；≥20 赔款；≥35 赔款+割城；≥60 赔款+称臣
+    ///   · 战争目标（2026-12-24）：可谈时按力比定目标（≥1.6且敌≥3城→称臣；≥1.2→割城；否则赔款）；
+    ///       未达高档目标时，只要仍强于对方/伤亡&lt;50%/敌≥2城，最多坚持称臣8年或割城6年，期满按现有档收手。
+    ///       占城 finishCapture 后即时 TrySettleWar，不等年底；败国零城单列「全境征服」不计白和。
     ///   · 赔款：一次性 = 败者国库 20% + 每城库存金 20%（割城/称臣档 30%）→ 胜者（无分期 → 无违约）
     ///   · 割城：割 1 座非首都城给胜者（优先邻接胜者的，否则离胜者首都最近的）
     ///   · 称臣：败国成为胜国「称臣国」：15 年内不得对宗主宣战、每年岁贡（可动用 5%）；到期/宗主亡自动解除
@@ -24,7 +27,7 @@ namespace ZongFaZhiExt.States
     ///   · 仍走原版 endWar；若 endWar 之后 hasEnded() 仍 false → 兜底收场（防「和约写了、仗还在」）
     ///
     /// 日志：`Peace: [A] 请成于 [B]：赔款 N、割 X 城、称臣（战 N 年，战果分 ±M）`
-    /// 统计：MoneyDiag 末尾 `和约 N（白和 a/赔款 b/割城 c/称臣 d），割城 k 座，岁贡 g gold`
+    /// 统计：MoneyDiag 末尾 `和约 N（白和 a/赔款 b/割城 c/称臣 d），灭国 e 场（不计和约）…`
     /// </summary>
     internal static class PeaceTalksSystem
     {
@@ -38,10 +41,10 @@ namespace ZongFaZhiExt.States
         public const float ExpectBase = 40f;
         public const float ExpectYear = 4f;
         public const float ExpectLoss = 40f;
-        // ── 条约档位（gap）──
+        // ── 条约档位（gap）：2026-12-24 调整，匹配小国实际可得失城分与战争目标 ──
         public const int TierReparations = 20;
-        public const int TierCession = 50;
-        public const int TierSubmission = 80;
+        public const int TierCession = 35;
+        public const int TierSubmission = 60;
         // ── 赔款 ──
         public const int RepRate = 20;            // 赔款档 20%
         public const int CessionExtraRate = 10;   // 割城/称臣档 +10% = 30%
@@ -52,6 +55,15 @@ namespace ZongFaZhiExt.States
         public const int MinYears = 3;
 
         public const int TreatyWhite = 1, TreatyReparations = 2, TreatyCession = 3, TreatySubmissionV = 4;
+        public const int TreatyConquest = 5;   // 非四档条约：败国已零城，全境征服；不计白和/和约统计
+
+        // ── 2026-12-24 战争目标（胜方先定目标，达标或坚持期满才收手）──
+        public const string KeyAimTier = "ext1_war_aim_tier";
+        public const string KeyAimSide = "ext1_war_aim_side";
+        public const int AimHoldCessionYears = 6;
+        public const int AimHoldSubmissionYears = 8;
+        public const float AimSubmissionRatio = 1.6f;
+        public const float AimCessionRatio = 1.2f;
 
         // war.data / kingdom.data 键
         public const string KeyCities = "ext1_ws_cities_";     // + kingdomId
@@ -67,16 +79,16 @@ namespace ZongFaZhiExt.States
         public const string KeySubjectSince = "ext1_subject_since";
         public const string KeySubjectUntil = "ext1_subject_until";
 
-        public static int Treaties, T_White, T_Reparations, T_Cession, T_Submission, T_CededCities, T_TributePaid;
+        public static int Treaties, T_White, T_Reparations, T_Cession, T_Submission, T_Conquest, T_CededCities, T_TributePaid;
 
         public static void Reset()
         {
-            Treaties = T_White = T_Reparations = T_Cession = T_Submission = T_CededCities = T_TributePaid = 0;
+            Treaties = T_White = T_Reparations = T_Cession = T_Submission = T_Conquest = T_CededCities = T_TributePaid = 0;
         }
 
         public static string Stat()
         {
-            return $"和约 {Treaties}（白和 {T_White}/赔款 {T_Reparations}/割城 {T_Cession}/称臣 {T_Submission}），割城 {T_CededCities} 座，岁贡 {T_TributePaid} gold";
+            return $"和约 {Treaties}（白和 {T_White}/赔款 {T_Reparations}/割城 {T_Cession}/称臣 {T_Submission}），灭国 {T_Conquest} 场（不计和约），割城 {T_CededCities} 座，岁贡 {T_TributePaid} gold";
         }
 
         // ═══════════ 安装 ═══════════
@@ -121,6 +133,18 @@ namespace ZongFaZhiExt.States
                 else ExtLog.Warn("Peace: 未找到 WarWindow");
             }
             catch (Exception e) { ExtLog.Warn("Peace: WarWindow 挂载失败 " + e.Message); }
+
+            try
+            {
+                MethodInfo cap = AccessTools.Method(typeof(City), "finishCapture", new[] { typeof(Kingdom) });
+                if (cap != null)
+                {
+                    pHarmony.Patch(cap, postfix: new HarmonyMethod(typeof(PeaceTalksSystem), nameof(OnCityCaptured)));
+                    ExtLog.Info("Peace: 已挂 City.finishCapture（占城后即时结算，不等年底）");
+                }
+                else ExtLog.Warn("Peace: 未找到 City.finishCapture（即时结算不装）");
+            }
+            catch (Exception e) { ExtLog.Warn("Peace: finishCapture 挂载失败 " + e.Message); }
         }
 
         private static void OnJoinAttackers(War __instance, Kingdom pKingdom)
@@ -217,11 +241,16 @@ namespace ZongFaZhiExt.States
         public static float Expectation(War w, Kingdom k)
         {
             int age = 0; try { age = w.getAge(); } catch { age = 0; }
+            float losses = LossRatio(w, k);
+            return Mathf.Max(0f, ExpectBase - age * ExpectYear - losses * ExpectLoss);
+        }
+
+        private static float LossRatio(War w, Kingdom k)
+        {
             bool att = true; try { att = w.isAttacker(k); } catch { att = true; }
             int dead = 0, alive = 0;
             try { dead = att ? w.getDeadAttackers() : w.getDeadDefenders(); alive = att ? w.countAttackersWarriors() : w.countDefendersWarriors(); } catch { }
-            float losses = (dead + alive) > 0 ? dead / (float)(dead + alive) : 0f;
-            return Mathf.Max(0f, ExpectBase - age * ExpectYear - losses * ExpectLoss);
+            return (dead + alive) > 0 ? dead / (float)(dead + alive) : 0f;
         }
 
         public static int TierOf(int pGap)
@@ -238,8 +267,9 @@ namespace ZongFaZhiExt.States
             {
                 case TreatyReparations: return "赔款";
                 case TreatyCession: return "赔款+割城";
-                case TreatySubmissionV: return "赔款+称臣";
-                case TreatyWhite: return "白和";
+            case TreatySubmissionV: return "赔款+称臣";
+            case TreatyWhite: return "白和";
+            case TreatyConquest: return "灭国（全境征服）";
             }
             return "—";
         }
@@ -269,31 +299,7 @@ namespace ZongFaZhiExt.States
                 List<War> wars = MoneyDiplomacySystem.ActiveWarList();
                 for (int i = 0; i < wars.Count; i++)
                 {
-                    War w = wars[i];
-                    try
-                    {
-                        if (w == null || w.hasEnded() || w.isTotalWar()) continue;
-                        if (AlreadyTreaty(w)) continue;
-
-                        int age = 0; try { age = w.getAge(); } catch { age = 0; }
-                        if (age < MinYears) continue;
-
-                        Kingdom ma = null, md = null;
-                        try { ma = w.getMainAttacker(); md = w.getMainDefender(); } catch { }
-                        if (ma == null || md == null || ReferenceEquals(ma, md)) continue;
-                        if (!MoneyDiplomacySystem.Alive(ma) || !MoneyDiplomacySystem.Alive(md)) continue;
-
-                        float score = Score(w, ma);
-                        Kingdom winner = score >= 0f ? ma : md;
-                        Kingdom loser = score >= 0f ? md : ma;
-
-                        float gap = Mathf.Abs(score);
-                        float exp = Expectation(w, winner);
-                        if (gap < exp) continue;            // 胜方还没打够 / 没打疼 → 继续打
-
-                        Settle(w, pYear, winner, loser, Mathf.RoundToInt(gap));
-                    }
-                    catch (Exception e) { SafetyGuard.Fail("和平", e); ExtLog.Debug("PeaceTalks.war: " + e.Message); }
+                    TrySettleWar(wars[i], pYear);
                 }
             }
             catch (Exception e)
@@ -303,7 +309,135 @@ namespace ZongFaZhiExt.States
             }
         }
 
+        /// <summary>年度 Tick 与占城 postfix 共用：判断单场战争是否该签约，或胜方是否仍坚持更高目标。</summary>
+        private static bool TrySettleWar(War w, int pYear)
+        {
+            try
+            {
+                if (w == null || w.hasEnded() || w.isTotalWar()) return false;
+                if (AlreadyTreaty(w)) return false;
+
+                int age = 0; try { age = w.getAge(); } catch { age = 0; }
+                if (age < MinYears) return false;
+
+                Kingdom ma = null, md = null;
+                try { ma = w.getMainAttacker(); md = w.getMainDefender(); } catch { }
+                if (ma == null || md == null || ReferenceEquals(ma, md)) return false;
+                if (!MoneyDiplomacySystem.Alive(ma) || !MoneyDiplomacySystem.Alive(md)) return false;
+
+                float score = Score(w, ma);
+                Kingdom winner = score >= 0f ? ma : md;
+                Kingdom loser = score >= 0f ? md : ma;
+                float gapRaw = Mathf.Abs(score);
+                int gap = Mathf.RoundToInt(gapRaw);
+                float exp = Expectation(w, winner);
+
+                // 2026-12-24：战争目标——强者不拿够高目标不轻易收手；有期限、须仍有胜势、伤亡<50%、败方留至少2城。
+                int aimTier = EnsureAim(w, winner, loser);
+                int aimGap = AimGap(aimTier);
+                if (aimTier >= TreatyCession && gap < aimGap)
+                {
+                    float pw = 0f, pl = 0f;
+                    try { pw = MoneyDiplomacySystem.PowerOf(winner); pl = MoneyDiplomacySystem.PowerOf(loser); } catch { }
+                    float ratio = pl > 0.001f ? pw / pl : (pw > 0.001f ? 99f : 1f);
+                    float loss = LossRatio(w, winner);
+                    int lc = 0; try { lc = loser.countCities(); } catch { lc = 0; }
+                    int holdLimit = AimHoldYears(aimTier);
+                    bool canPress = lc >= 2 && age < holdLimit && pw >= pl && loss < 0.5f;
+                    if (canPress)
+                    {
+                        ExtLog.Info($"PeaceAim: [{winner.name}→{loser.name}] gap {gap}/{aimGap}，战 {age} 年，力比 {ratio:0.00}，伤亡 {loss * 100f:0}% → 仍求{TierName(aimTier)}");
+                        return false;
+                    }
+                    if (gapRaw >= exp)
+                    {
+                        string why = lc < 2 ? "败者仅余一城，无可割" : (age >= holdLimit ? "坚持期已满" : (pw < pl ? "胜势不再" : "伤亡过半"));
+                        ExtLog.Info($"PeaceAim: [{winner.name}→{loser.name}] gap {gap}/{aimGap}，战 {age} 年 → {why}，按当前战果收手");
+                    }
+                }
+
+                if (gapRaw < exp) return false;          // 胜方还没打够 / 没打疼 → 继续打
+                Settle(w, pYear, winner, loser, gap);
+                return true;
+            }
+            catch (Exception e) { SafetyGuard.Fail("和平", e); ExtLog.Debug("PeaceTalks.war: " + e.Message); return false; }
+        }
+
+        private static int AimGap(int pAimTier)
+        {
+            if (pAimTier >= TreatySubmissionV) return TierSubmission;
+            if (pAimTier >= TreatyCession) return TierCession;
+            return TierReparations;
+        }
+
+        private static int AimHoldYears(int pAimTier)
+        {
+            if (pAimTier >= TreatySubmissionV) return AimHoldSubmissionYears;
+            if (pAimTier >= TreatyCession) return AimHoldCessionYears;
+            return 0;
+        }
+
+        /// <summary>第一次进入可谈阶段（或胜方换边）时定战争目标：强胜方争更高档，否则只求赔款。</summary>
+        private static int EnsureAim(War w, Kingdom winner, Kingdom loser)
+        {
+            long wid = winner.getID();
+            int oldTier = 0; long oldSide = -1L;
+            try { w.data.get(KeyAimTier, out oldTier, 0); } catch { oldTier = 0; }
+            try { w.data.get(KeyAimSide, out oldSide, -1L); } catch { oldSide = -1L; }
+            if (oldSide == wid && oldTier >= TreatyReparations && oldTier <= TreatySubmissionV) return oldTier;
+
+            int lc = 0; try { lc = loser.countCities(); } catch { lc = 0; }
+            float pw = 0f, pl = 0f;
+            try { pw = MoneyDiplomacySystem.PowerOf(winner); pl = MoneyDiplomacySystem.PowerOf(loser); } catch { }
+            float ratio = pl > 0.001f ? pw / pl : (pw > 0.001f ? 99f : 1f);
+            int aim = TreatyReparations;
+            if (lc >= 3 && ratio >= AimSubmissionRatio) aim = TreatySubmissionV;
+            else if (lc >= 3 && ratio >= AimCessionRatio) aim = TreatyCession;
+            try { w.data.set(KeyAimTier, aim); w.data.set(KeyAimSide, wid); } catch { }
+            ExtLog.Info($"PeaceAim: [{winner.name}→{loser.name}] 力比 {ratio:0.00}，败方 {lc} 城 → 目标{TierName(aim)}（{AimGap(aim)}）");
+            return aim;
+        }
+
+        /// <summary>2026-12-24：占城一结束就立即尝试结算相关战争，避免战果刚够却等到年底城已丢光。</summary>
+        private static void OnCityCaptured(City __instance, Kingdom __0)
+        {
+            try
+            {
+                if (!Enabled || !SafetyGuard.On("和平")) return;
+                if (World.world == null || World.world.kingdoms == null) return;
+                int year = 0; try { year = Date.getCurrentYear(); } catch { year = 0; }
+                if (year <= 0) return;
+                List<War> wars = MoneyDiplomacySystem.ActiveWarList();
+                for (int i = 0; i < wars.Count; i++) TrySettleWar(wars[i], year);
+            }
+            catch (Exception e) { SafetyGuard.Fail("和平", e); ExtLog.Debug("PeaceTalks.finishCapture: " + e.Message); }
+        }
+
         // ═══════════ 缔约 ═══════════
+
+        /// <summary>败国已零城：全境征服是独立结局，不冒充四档谈判、不计白和。</summary>
+        private static void SettleConquest(War w, int pYear, Kingdom winner, Kingdom loser, int pGap)
+        {
+            if (w == null || winner == null || loser == null || ReferenceEquals(winner, loser)) return;
+            bool attackersWin = false;
+            try { attackersWin = w.isAttacker(winner); } catch { attackersWin = false; }
+            try { w.data.set(KeyTreatyTier, TreatyConquest); } catch { }
+            try { w.data.set(KeyWinSide, attackersWin ? 1 : 0); } catch { }
+            try { w.data.set(KeyGap, pGap); } catch { }
+            try { w.data.set(KeyTreatyPaid, 0); } catch { }
+            try { w.data.set(KeyTierName, TierName(TreatyConquest)); } catch { }
+            T_Conquest++;
+            EndWarSafe(w, attackersWin ? WarWinner.Attackers : WarWinner.Defenders);
+
+            // 若胜方此前是旧败国，这次全境征服也算雪耻；没有新条约屈辱（败国已无城）。
+            try { GrudgeSystem.NoteSettlement(w, winner, loser, false, false, false, true, pYear); }
+            catch (Exception e) { ExtLog.Debug("Peace.grudge conquest: " + e.Message); }
+
+            string wn = winner.name ?? "?", ln = loser.name ?? "?";
+            ExtLog.Info($"Peace: [{ln}] 为 [{wn}] 所灭：全境征服（战 {SafeAge(w)} 年，战果分 ±{pGap}；不计和约/白和）");
+            try { Ext1Chronicle.Log(winner, "war", $"{wn}灭{ln}。"); }
+            catch (Exception e) { ExtLog.Debug("Peace.chronicle conquest: " + e.Message); }
+        }
 
         private static void Settle(War w, int pYear, Kingdom winner, Kingdom loser, int pGap)
         {
@@ -314,8 +448,19 @@ namespace ZongFaZhiExt.States
 
             int tier = TierOf(pGap);
             int loserCities = 0; try { loserCities = loser.countCities(); } catch { loserCities = 0; }
-            // 2026-12-18 验收修：败者已无城 → 无可赔/可割/可称臣 → 白和（此前会被降级成「赔款（无赔款）」）
-            if (loserCities <= 0) tier = TreatyWhite;
+            // 2026-12-24：败者已零城不再冒充白和，单列「灭国（全境征服）」。
+            if (loserCities <= 0)
+            {
+                SettleConquest(w, pYear, winner, loser, pGap);
+                return;
+            }
+            // 实际可割性先验：进入割城档却没有可割的非首都城，只能降为赔款（不能挂虚名割城）。
+            if (tier == TreatyCession)
+            {
+                City available = null;
+                try { available = PickCessionCity(loser, winner); } catch { available = null; }
+                if (available == null) tier = TreatyReparations;
+            }
 
             // 先写 tier（OnLostWar 看到已有条约 → 不重复赔款）
             try { w.data.set(KeyTreatyTier, tier); } catch { }
@@ -375,6 +520,13 @@ namespace ZongFaZhiExt.States
                 if (submitted) { try { w.data.set(KeySubjectName, loser.name ?? ""); } catch { } }
             }
 
+            // 2026-12-24：按实际落地分档（不把失败的割城/称臣算进对应档或国耻）。
+            if (tier == TreatyCession && ceded == null)
+                tier = paid > 0 ? TreatyReparations : TreatyWhite;
+            if (tier == TreatySubmissionV && !submitted)
+                tier = ceded != null ? TreatyCession : (paid > 0 ? TreatyReparations : TreatyWhite);
+            try { w.data.set(KeyTreatyTier, tier); } catch { }
+
             // 统计
             Treaties++;
             if (tier == TreatyWhite) T_White++;
@@ -391,6 +543,10 @@ namespace ZongFaZhiExt.States
             if (cessionFallback) tName = "割城（以地抵赔）";
             try { w.data.set(KeyTierName, tName); } catch { }
 
+            // 2026-12-24：战败屈辱 → 方向性国耻账（只记败国→胜国；不改对称好感）。
+            try { GrudgeSystem.NoteSettlement(w, winner, loser, paid > 0, ceded != null, submitted, tier != TreatyWhite, pYear); }
+            catch (Exception e) { ExtLog.Debug("Peace.grudge: " + e.Message); }
+
             // 日志 + 史
             string wn = winner.name ?? "?", ln = loser.name ?? "?";
             string extras = "";
@@ -399,7 +555,7 @@ namespace ZongFaZhiExt.States
             if (submitted) extras += (extras.Length > 0 ? "、" : "") + "称臣（岁贡）";
             if (extras.Length == 0)
             {
-                if (tier == TreatyWhite && pGap >= 20) extras = "败者已无城可赔/可割 → 白和";
+                if (tier == TreatyWhite && pGap >= 20) extras = "败者无金可赔、无可割之城 → 白和";
                 else extras = "无赔款";
             }
 
@@ -407,9 +563,9 @@ namespace ZongFaZhiExt.States
             try
             {
                 string classical;
-                if (tier == TreatyWhite) classical = pGap >= 20 ? $"{ln}与{wn}罢兵；{ln}已无城，无可输。" : $"{ln}与{wn}罢兵，各守旧疆。";
+                if (tier == TreatyWhite) classical = pGap >= 20 ? $"{ln}与{wn}罢兵；{ln}无金可输，亦无可割之城。" : $"{ln}与{wn}罢兵，各守旧疆。";
                 else if (tier == TreatyCession && ceded != null) classical = paid > 0 ? $"{ln}请成于{wn}，输金{Cn(paid)}、割让{ceded.name}，和约{MoneyDiplomacySystem.TRUCE_YEARS}年。" : $"{ln}请成于{wn}，无金可输，割让{ceded.name}以抵，和约{MoneyDiplomacySystem.TRUCE_YEARS}年。";
-                else if (submitted) classical = $"{ln}请成于{wn}，输金{Cn(paid)}，称臣纳贡，岁输金币，约{SubjectYears}年。";
+                else if (submitted) classical = $"{ln}请成于{wn}，输金{Cn(paid)}" + (ceded != null ? $"、割让{ceded.name}" : "") + $"，称臣纳贡，岁输金币，约{SubjectYears}年。";
                 else classical = $"{ln}请成于{wn}，输金{Cn(paid)}，和约{MoneyDiplomacySystem.TRUCE_YEARS}年。";
                 Ext1Chronicle.Log(loser, "war", classical);
                 Ext1Chronicle.RecordDiplomacy(loser, tier == TreatyWhite ? "PeaceTreaty" : "Reparations", $"{ln}" + (tier == TreatyWhite ? "与" : "请成于") + $"{wn}" + (paid > 0 ? $"，赔金{Cn(paid)}" : "") + (ceded != null ? $"，割让{ceded.name}" : "") + (submitted ? "，称臣纳贡" : "") + "。", winner, ceded);
@@ -715,7 +871,9 @@ namespace ZongFaZhiExt.States
                     else if (_tMetaType != null && pt == _tMetaType) args[i] = _metaNone;
                     else if (pt == typeof(long)) args[i] = 0L;
                     else if (pt == typeof(bool)) args[i] = (i == 5);
-                    else if (pt == typeof(string)) args[i] = (i == 6 ? "iconWar" : string.Empty);
+                    // 2026-12-29: Ext1 custom treaty rows use our own icon. Game showStatRow prepends
+                    // "ui/Icons/" to argument 7, so this relative id maps to ext1_custom/iconExt1Treaty.
+                    else if (pt == typeof(string)) args[i] = (i == 6 ? "ext1_custom/iconExt1Treaty" : string.Empty);
                     else args[i] = null;
                 }
                 _miShowStatRow.Invoke(pWindow, args);
@@ -748,7 +906,7 @@ namespace ZongFaZhiExt.States
                     string tn = "";
                     try { w.data.get(KeyTierName, out tn, ""); } catch { tn = ""; }
                     if (string.IsNullOrEmpty(tn)) tn = TierName(tier);
-                    AddRow(__instance, "和约条款", tn, "FFD966");
+                    AddRow(__instance, tier == TreatyConquest ? "结局" : "和约条款", tn, "FFD966");
                     int paid = 0;
                     try { w.data.get(KeyTreatyPaid, out paid, 0); } catch { paid = 0; }
                     if (paid > 0) AddRow(__instance, "赔款", paid + " gold", "FFD966");
@@ -758,6 +916,12 @@ namespace ZongFaZhiExt.States
                     string subj = "";
                     try { w.data.get(KeySubjectName, out subj, ""); } catch { subj = ""; }
                     if (!string.IsNullOrEmpty(subj)) AddRow(__instance, "称臣", subj, "FFD966");
+                    int grudge = 0;
+                    try { w.data.get(GrudgeSystem.KeyTreatyHumiliation, out grudge, 0); } catch { grudge = 0; }
+                    int grudgeAfter = 0;
+                    try { w.data.get(GrudgeSystem.KeyTreatyGrudgeAfter, out grudgeAfter, 0); } catch { grudgeAfter = 0; }
+                    if (grudge > 0)
+                        AddRow(__instance, "屈辱", $"败者 +{grudge}，累计 {grudgeAfter}（{GrudgeSystem.Label(grudgeAfter)}）", "E6A86A");
                     return;
                 }
 
@@ -775,6 +939,18 @@ namespace ZongFaZhiExt.States
                 int age = 0; try { age = w.getAge(); } catch { age = 0; }
                 if (age < MinYears) AddRow(__instance, "和谈", $"开战 {age} 年（满 {MinYears} 年方可谈和）", "D8D8D8");
                 else AddRow(__instance, "可谈和约", $"{TierName(TierOf(gap))}（战果 {gap}）", "9FD3E8");
+                int aim = 0;
+                try { w.data.get(KeyAimTier, out aim, 0); } catch { aim = 0; }
+                if (aim >= TreatyCession) AddRow(__instance, "战争目标", $"{TierName(aim)}（{AimGap(aim)}）", "E6A86A");
+                try
+                {
+                    Kingdom md = w.getMainDefender();
+                    int ga = 0, gd = 0;
+                    if (md != null) { ga = GrudgeSystem.Get(ma, md); gd = GrudgeSystem.Get(md, ma); }
+                    if (ga > 0 || gd > 0)
+                        AddRow(__instance, "旧怨", $"攻方国耻 {ga} · 守方国耻 {gd}", "E6A86A");
+                }
+                catch { }
                 if (!_uiLogged && _rowsOk > 0)
                 {
                     _uiLogged = true;

@@ -814,7 +814,13 @@ internal sealed class CountryHistoryReport
         case CountryEventKind.RoadBuilt: return "通官道";
         case CountryEventKind.CropIntroduced: return "引种";
             case CountryEventKind.RaidSacked: return "劫掠";
-            case CountryEventKind.Note: return "附记";
+        case CountryEventKind.FiscalArrearsBegan: return "积欠";
+        case CountryEventKind.FiscalArrearsDeserted: return "旧账逃兵";
+        case CountryEventKind.FiscalArrearsRepaid: return "实补旧账";
+        case CountryEventKind.FiscalArrearsCleared: return "宿负尽偿";
+        case CountryEventKind.FiscalArrearsExtinguished: return "遗债失载";
+        case CountryEventKind.FiscalArrearsRevolt: return "债起城叛";
+        case CountryEventKind.Note: return "附记";
             default: return string.IsNullOrEmpty(pKind) ? "—" : pKind;
         }
     }

@@ -64,6 +64,10 @@ internal static class ReignTag
     // 这一位留给渲染层与统计，免得反解析中文。不进 ReignScore 的证据位。
     public const int AfterDeath = 1 << 29;
 
+    // 城市消亡（bit 30）：城空废弃 / 无主清理等。城亡与国祚同重，不占当年 territory 条目额度；
+    // 渲染层仍按 territory 叙事行原样显示，不并入营建聚合，也不当作 ReignScore 证据位。
+    public const int CityPerished = 1 << 30;
+
     public static bool Has(int pTag, int pBit) { return (pTag & pBit) != 0; }
 
     /// <summary>写入营建细类；保留其它证据位与迁都位。</summary>

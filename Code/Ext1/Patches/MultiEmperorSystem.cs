@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -26,24 +26,19 @@ namespace ZongFaZhiExt.Patches
     ///
     /// ═══ 解决思路：Prefix 临时瞒天过海 ═══
     ///
-    /// 不去改 Annual 的方法体（95 行，内部依赖 7 个私有方法，复刻风险极高），
-    /// 而是在它执行**之前**做手脚：
-    ///
-    ///   ① Prefix（Annual 执行前）
-    ///      统计所有帝国，按「首都所在地理大区」分组。
-    ///      同一大区内保留第一次见到的那个，其余暂时把 regime 改成 0。
-    ///      → 这样 Annual 的「只许一帝」看到的就是"每区一个帝"，
-    ///        它的 Dethrone 只会降真正的重复者。
-    ///
-    ///   ② Postfix（Annual 执行后）
-    ///      把①里临时降级、且没有被 Annual 真正 Dethrone 的，恢复成 1。
-    ///
-    /// ═══ 为什么安全 ═══
-    ///
-    ///   · 不修改 Annual 的字节码
-    ///   · 不调用 Dethrone / Claim（不产生重复的事件与编年记录）
-    ///   · 只是在一瞬间改变字段值，游戏其它系统看不到中间态
-    ///   · Annual 抛异常时 Postfix 仍会执行（Harmony 保证 finally 语义）
+        /// 不去改 Annual 的方法体，而是在它执行前用前缀适配：
+        ///
+        ///   ① Prefix（Annual 执行前）
+        ///      先撤非法殖民地/流寇帝号；再按首都所在大区真正分组，同一大区只保留最早称帝者，
+        ///      其余调用ImperialSystem正常废黜（事件原因same_region、20年冷却、刷新阶段），绝不恢复。
+        ///      对跨大区各自合法的多位皇帝，Annual期间只留一位可见，其余临时regime=0。
+        ///
+        ///   ② Postfix（Annual 执行后）
+        ///      只恢复跨区合法、被临时降级的皇帝；同区重复者不在恢复名单。
+        ///
+        /// ═══ 2026-12-28 重大修复 ═══
+        /// 此前版本只做了第①步的“除第一位外全降0”，完全没有按大区分组，且Postfix全部恢复，
+        /// 导致每大区一帝只是假象。实机上局195个年度出现2–5帝并存。现在必须真废黜同区重复者。
     ///
     /// ═══ 帝号归属怎么存 ═══
     ///
@@ -62,7 +57,7 @@ namespace ZongFaZhiExt.Patches
             new List<KeyValuePair<object, int>>();
 
         // 诊断
-        public static int EmpiresSeen, Kept, Demoted, Restored;
+        public static int EmpiresSeen, Kept, Demoted, Restored, RevokedDuplicates;
         private static int _lastEmperorCount = -1;
 
         /// <summary>
@@ -113,10 +108,7 @@ namespace ZongFaZhiExt.Patches
         // ═══════════ Annual 执行前 ═══════════
 
         /// <summary>
-        /// 把「同一大区内的第二个及以后的皇帝」临时降级为王国。
-        ///
-        /// 这样 Annual 的「只许一帝」检查看到的已经是「每区一个」，
-        /// 它只会降掉真正的重复者（理论上不会有）。
+        /// 清非法国体帝号、永久废黜同区重复帝，再仅临时降级跨区合法皇帝供Annual运行。
         /// </summary>
         private static void Prefix()
         {
@@ -126,6 +118,82 @@ namespace ZongFaZhiExt.Patches
             try
             {
                 List<KeyValuePair<long, object>> empires = ImperialBridge.AllEmpires();
+
+                // 2026-12-28：殖民地与流寇不得称帝。先撤销旧档/本年度已落在这些非法国体上的帝号，
+                // 并从本轮可见皇帝集合剔除，避免Prefix临时降级、Postfix又把它恢复回去。
+                int impYear = Date.getCurrentYear();
+                for (int i = empires.Count - 1; i >= 0; i--)
+                {
+                    KeyValuePair<long, object> candidate = empires[i];
+                    Kingdom illegal = FindKingdom(candidate.Key);
+                    if (illegal == null || !Chinese_Name.lineage.ImperialSystem.IsImperialIneligibleKind(illegal)) continue;
+                    string why = Chinese_Name.lineage.ImperialSystem.ImperialIneligibleKind(illegal);
+                    if (Chinese_Name.lineage.ImperialSystem.RevokeIllegalEmpire(illegal, impYear))
+                        ExtLog.Info($"MultiEmperor: [{illegal.name ?? "?"}] 是{(why == "colony" ? "殖民地" : "流寇")}，撤销旧帝号");
+                    empires.RemoveAt(i);
+                }
+
+                // 2026-12-28 上一版严重缺陷：只把“除第一位外”的皇帝临时降0，Annual后全部恢复，
+                // 完全没有按大区分组，所以同区可以同时保留2–5位皇帝（上局195年、最多5位）。
+                // 现在必须真废黜同区重复者；只有不同大区各自合法的皇帝才在Annual期间临时隐去、之后恢复。
+                List<GeoRegion.Area> areas = GetAreas();
+                if (areas != null && areas.Count > 0 && empires.Count > 1)
+                {
+                    Dictionary<int, List<KeyValuePair<long, object>>> byArea =
+                        new Dictionary<int, List<KeyValuePair<long, object>>>();
+                    for (int i = 0; i < empires.Count; i++)
+                    {
+                        KeyValuePair<long, object> candidate = empires[i];
+                        Kingdom kingdom = FindKingdom(candidate.Key);
+                        if (kingdom == null) continue;
+                        int areaId = AreaIdOfCapital(kingdom, areas);
+                        if (areaId < 0) continue; // 首都不在任何可识别大区：不凭不明地域乱撤合法帝号
+                        List<KeyValuePair<long, object>> group;
+                        if (!byArea.TryGetValue(areaId, out group))
+                        {
+                            group = new List<KeyValuePair<long, object>>();
+                            byArea[areaId] = group;
+                        }
+                        group.Add(candidate);
+                    }
+                    HashSet<long> revoked = new HashSet<long>();
+                    foreach (KeyValuePair<int, List<KeyValuePair<long, object>>> entry in byArea)
+                    {
+                        List<KeyValuePair<long, object>> group = entry.Value;
+                        if (group.Count <= 1) continue;
+                        // 同区只保留最早称帝者（founded earliest）；年份失载排后，再以较小王国ID稳定裁决。
+                        int winnerIndex = 0;
+                        int bestSince = ImperialBridge.GetImperialSinceYear(group[0].Value);
+                        if (bestSince < 0) bestSince = int.MaxValue;
+                        long bestId = group[0].Key;
+                        for (int i = 1; i < group.Count; i++)
+                        {
+                            int since = ImperialBridge.GetImperialSinceYear(group[i].Value);
+                            if (since < 0) since = int.MaxValue;
+                            if (since < bestSince || (since == bestSince && group[i].Key < bestId))
+                            {
+                                winnerIndex = i; bestSince = since; bestId = group[i].Key;
+                            }
+                        }
+                        Kingdom winner = FindKingdom(group[winnerIndex].Key);
+                        string winnerName = winner != null ? (winner.name ?? "?") : "?";
+                        for (int i = 0; i < group.Count; i++)
+                        {
+                            if (i == winnerIndex) continue;
+                            KeyValuePair<long, object> duplicate = group[i];
+                            Kingdom loser = FindKingdom(duplicate.Key);
+                            if (loser == null) continue;
+                            if (Chinese_Name.lineage.ImperialSystem.RevokeSameRegionDuplicate(loser, impYear))
+                            {
+                                revoked.Add(duplicate.Key);
+                                RevokedDuplicates++;
+                                ExtLog.Info($"MultiEmperor: [{loser.name ?? "?"}] 与 [{winnerName}] 同属大区#{entry.Key}，撤销重复帝号（保留最早称帝者；冷却{Chinese_Name.constants.LineageRules.IMPERIAL_RECLAIM_COOLDOWN}年）");
+                            }
+                        }
+                    }
+                    if (revoked.Count > 0)
+                        empires.RemoveAll(kv => revoked.Contains(kv.Key));
+                }
 
                 // 记住「谁是皇帝」，即使本次被临时降级。
                 // GeoRegionImperialPatch 用它判断「已称帝」，
@@ -238,6 +306,9 @@ namespace ZongFaZhiExt.Patches
 
                     // 只恢复还是 0 的（若已被别的逻辑改成别的值，不动）
                     if (ImperialBridge.GetRegime(record) != 0) continue;
+                    // 即使年度期间才取得殖民地标记，也不得把原帝号恢复回去。
+                    Kingdom restoredKingdom = FindKingdom(ImperialBridge.GetKingdomId(record));
+                    if (restoredKingdom != null && Chinese_Name.lineage.ImperialSystem.IsImperialIneligibleKind(restoredKingdom)) continue;
 
                     if (ImperialBridge.SetRegime(record, kv.Value)) restored++;
                 }

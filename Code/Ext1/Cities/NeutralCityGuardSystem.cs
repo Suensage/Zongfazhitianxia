@@ -94,7 +94,8 @@ namespace ZongFaZhiExt.Cities
                     }
                     catch { }
 
-                    try { World.world.cities.removeObject(c); } catch { }
+            try { World.world.cities.removeObject(c); } catch { }
+            ZongFaZhiExt.Cities.StrongholdSystem.RefreshSmoothCityBordersAfterRemoval();
                     _firstSeen.Remove(id);
                     CleanedEmpty++;
                     ExtLog.Info("NeutralCity: 无主空城 [" + nm + "] 清理（无王国、无人已 ≥2 秒）→ 拆建筑 " + demolished + " 并移除");

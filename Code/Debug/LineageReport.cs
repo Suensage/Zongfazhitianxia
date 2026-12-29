@@ -772,6 +772,8 @@ internal static class LineageReport
                 && ((entry.text ?? string.Empty).Contains("去位") || (entry.text ?? string.Empty).Contains("退位"))))
                 events.Add(new ReignEvent { year = pRecord.reignEndYear, kind = ReignEvent.LAW, text = leave });
         }
+        // 死因已写在冻结的死讯原句里（如「罹疫而崩」「为某兵所弑」「殁于某役」），
+        // 不再另挂括号注记。
         if (pRecord.deathYear > 0 && !string.IsNullOrEmpty(pRecord.deathNarrative)
             && !events.Exists(entry => entry != null && entry.year == pRecord.deathYear
                 && entry.text == pRecord.deathNarrative))

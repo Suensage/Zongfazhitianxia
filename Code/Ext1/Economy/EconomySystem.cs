@@ -50,9 +50,11 @@ namespace ZongFaZhiExt.Economy
     /// ═══ 每年流程（滚年触发，只做一次）═══
     ///
     ///   ① 快照：读库存 → 算 目标 / 盈余 / 缺口 / 趋势 / 繁荣度
+    ///   ①b 2026-12-25 全物财政：城把超过储备的实物折价卖给国库 → 城账财政信用（Fiscal.TenderWindow）
     ///   ② 同国调拨（免费，真实搬资源）
-    ///   ③ 市场买卖（gold 结算，真实搬资源与金币）
-    ///   ④ 写 city.data + 汇总日志
+    ///   ③ 市场买卖（仍用实体 gold 结算）
+    ///   ④ 工资/购粮/税/维护/官俸/军饷全部走财政信用；实体物资只由折价窗口统一入库储备
+    ///   ⑤ 写 city.data + 汇总日志 + FiscalDiag
     ///
     ///   首次进入世界（或换世界）：只建基线（快照），下一年才开始调拨/交易。
     /// </summary>
@@ -153,14 +155,14 @@ namespace ZongFaZhiExt.Economy
         public const float WagePerSoldier = 0.9f;
         /// <summary>人均年购粮量（食物单位；居民按粮价付给城市）。</summary>
         public const float FoodUnitsPerPop = 0.35f;
-        /// <summary>发工资时城库留底（不把城库发空）。</summary>
-        public const int HouseholdKeepGold = 10;
+        /// <summary>发工资时城账信用留底（2026-12-25：10→5；全物财政下20信用/城的本地流动性可真正转动）。</summary>
+        public const int HouseholdKeepGold = 5;
 
         // ── 2026-12-18 财政（税改 + 岁拨回流）──
         /// <summary>粮税：居民粮费里抽 10% 入国库（城代缴，居民照付）。</summary>
         public const float FoodTaxRate = 0.10f;
-        /// <summary>田赋/人丁税只抽「城金 > 40」的富余（不抽发工资的活命钱）。</summary>
-        public const int LandTaxKeepGold = 40;
+        /// <summary>田赋/人丁税从城账信用取，保留底40→10（2026-12-25：全物财政下本地流动性目标20，40永不触发）。</summary>
+        public const int LandTaxKeepGold = 10;
         /// <summary>国库超过此数的超出部分 → 岁拨按人口回各城。</summary>
         public const int TreasuryRebateFloor = 100;
         public const float TreasuryRebateShare = 0.5f;
@@ -274,6 +276,7 @@ namespace ZongFaZhiExt.Economy
         public static void Reset()
         {
             _economies.Clear();
+            FiscalCreditSystem.Reset();
             _year = int.MinValue;
             _worldSeed = int.MinValue;
             _worldObj = null;
@@ -338,6 +341,8 @@ namespace ZongFaZhiExt.Economy
 
                 PerfProbe.Run("Economy.Snapshot", () => { Snapshot(cities); }, "Economy.Snapshot: ");
                 _logLines = 0;
+                // 2026-12-25 全物财政：快照后，城市把超过口粮/种子/生产储备的实物折价向国库结算成城账信用。
+                PerfProbe.Run("Fiscal.Tender", () => { FiscalCreditSystem.TenderWindow(cities); }, "Fiscal.Tender: ");
 
                 if (baseline)
                 {
@@ -360,10 +365,13 @@ namespace ZongFaZhiExt.Economy
                 PerfProbe.Run("Economy.Market", () => { MarketTrades(cities); }, "Economy.Market: ");
                 // 2026-12-18 A3：居民端轻量闭环（工资：城→居民；购粮：居民→城）
                 PerfProbe.Run("Economy.Household", () => { HouseholdFlow(cities); }, "Economy.Household: ");
-                // 2026-12-18 财政：田赋+人丁税（只抽城金>40 的富余）→ 国库；国库>100 超出部分 50% 岁拨回城
+                // 2026-12-25：田赋+人丁税从城账信用取（保留10）→ 国库；国库>100 超出部分 50% 岁拨回城账
                 PerfProbe.Run("Economy.TaxRebate", () => { TaxAndRebate(cities, year); }, "Economy.TaxRebate: ");
-                // 2026-12-18 二期：建筑/道路年度维护（粮抵≤90% → 城金 → 国库 → 失修/拆路）
-                PerfProbe.Run("Economy.Maintenance", () => { ZongFaZhiExt.States.MaintenanceSystem.AnnualTick(year); }, "Economy.Maintenance: ");
+            // 2026-12-25：建筑/道路年度维护从城账/国库信用支付，实付全额发给本城居民，欠费仍按原规则失修
+            PerfProbe.Run("Economy.Maintenance", () => { ZongFaZhiExt.States.MaintenanceSystem.AnnualTick(year); }, "Economy.Maintenance: ");
+            // 2026-12-27 数值平衡第四轮：年度居民回流/公共支出结算完后，只对超出安全垫的城级居民储蓄收超额累进积财税。
+            PerfProbe.Run("Fiscal.SavingsLevy", () => { FiscalCreditSystem.CollectExcessSavingsLevy(year); }, "Fiscal.SavingsLevy: ");
+            PerfProbe.Run("Fiscal.Diag", () => { FiscalCreditSystem.LogAnnual(year, cities); }, "Fiscal.Diag: ");
 
                 PerfProbe.Run("Economy.Persist", () => { Persist(cities); }, "Economy.Persist: ");
                 PerfProbe.Run("Economy.Cleanup", () => { Cleanup(cities); }, "Economy.Cleanup: ");
@@ -381,7 +389,7 @@ namespace ZongFaZhiExt.Economy
 
         public static string Stat()
         {
-            return $"调拨 {Transfers} 次/{TransferUnits} 单位，交易 {Trades} 笔/{TradeGold} gold（税入国库 {TreasuryIn}），工资 {WagesPaid}，居民粮费 {FoodSpent}，粮税 {FoodTax}，田赋+人丁 {LandTax + PollTax}，岁拨 {Rebates}";
+            return $"调拨 {Transfers} 次/{TransferUnits} 单位，交易 {Trades} 笔/{TradeGold} gold（税入国库 {TreasuryIn}），工资信用 {WagesPaid}，居民粮费信用 {FoodSpent}，粮税 {FoodTax}，田赋+人丁 {LandTax + PollTax}，岁拨 {Rebates}；全物财政发行信用 {FiscalCreditSystem.CreditsIssued}、公共支出回流居民 {FiscalCreditSystem.PublicExpensePaid}";
         }
 
         // ═══════════ 城市收集 ═══════════
@@ -443,7 +451,7 @@ namespace ZongFaZhiExt.Economy
             return e;
         }
 
-        private static CityEconomy GetEcon(City pCity)
+        internal static CityEconomy GetEcon(City pCity)
         {
             if (pCity == null) return null;
             long id = 0;
@@ -863,6 +871,10 @@ namespace ZongFaZhiExt.Economy
                     if (paid > 0 && TaxRate > 0f)
                     {
                         int wantTax = (int)Math.Round(paid * (double)TaxRate, MidpointRounding.AwayFromZero);   // 2026-12-18：floor→round（小额成交也能收到 1 税）
+                        Kingdom taxKingdom = null;
+                        try { taxKingdom = seller.kingdom; } catch { taxKingdom = null; }
+                        // 2026-12-29：交易税也走统一有效征收率；毛额只做统计，实际只向卖家收净额。
+                        wantTax = FiscalCreditSystem.EffectiveTaxAmount(taxKingdom, wantTax);
                         if (wantTax > 0)
                         {
                             int sellerGold = 0;
@@ -874,9 +886,12 @@ namespace ZongFaZhiExt.Economy
                             }
                             if (collect > 0)
                             {
-                                Kingdom sk = null;
-                                try { sk = seller.kingdom; } catch { }
+                                Kingdom sk = taxKingdom;
                                 AddTreasury(sk, collect);
+                                // 卖家实体金币被收集入国库储备；信用入账有对应实物背书。
+                                FiscalCreditSystem.AddReserve(sk, R_Gold, collect);
+                                FiscalCreditSystem.NoteGoldTaxCredit(collect);
+                                FiscalCreditSystem.NoteTradeTax(sk, collect);
                                 tax = collect;
                             }
                         }
@@ -917,10 +932,11 @@ namespace ZongFaZhiExt.Economy
         // ═══════════ 居民端轻量闭环（A3，2026-12-18）═══════════
         //
         //   没有居民个人账户（WorldBox actor 不持金）→ 用「城级家计账户」代持（city.data: KeyHousehold）：
-        //     ① 工资：城市 gold → 居民账户（工人 0.8、士兵 1.0 gold/年；城库留底 HouseholdKeepGold）
-        //     ② 购粮：居民按「人均 0.5 食物单位 × 粮价（wheat/meat/fish/bread 均价）」把 gold 付回城市
-        //   货币守恒：城→居民→城，不造钱不销毁；粮价高→居民储蓄少/欠费，粮价低→储蓄多。
-        //   不在本模块改原版营养/吃粮逻辑（营养条照旧），这里只做货币结算 + 需求侧价格信号。
+        //     2026-12-25 全物财政：这里的收支全部是抽象财政信用，不再从仓库扣实体黄金。
+        //     ① 工资：城账信用 → 居民信用账户（士兵/工人同一口径；城账留底 HouseholdKeepGold）
+        //     ② 购粮：居民信用按粮价付回城账；粮税从城账转国库信用。
+        //     信用只在工资/消费/税收/财政支出间转移；实体库存由 Fiscal.TenderWindow 统一折价入库。
+        //     不在本模块改原版营养/吃粮逻辑（营养条照旧），这里只做财政信用结算 + 需求侧价格信号。
         private static void HouseholdFlow(List<City> pCities)
         {
             for (int i = 0; i < pCities.Count; i++)
@@ -939,31 +955,26 @@ namespace ZongFaZhiExt.Economy
                     int workers = pop - war;
 
                     int hh = 0;
-                    try { c.data.get(KeyHousehold, out hh, 0); } catch { hh = 0; }
-                    if (hh < 0) hh = 0;
+                    hh = FiscalCreditSystem.GetHousehold(c);
 
                     int wageMoved = 0;
-                    int foodAdded = 0;
 
-                    // ① 工资：城市 → 居民
+                    // ① 工资：城账信用 → 居民信用（不是实体金币）
                     int wageWanted = (int)Math.Round(workers * (double)WagePerWorker + war * (double)WagePerSoldier);
                     if (wageWanted > 0)
                     {
-                        int before = 0;
-                        try { before = c.getResourcesAmount(R_Gold); } catch { }
-                        int avail = before - HouseholdKeepGold;
-                        int wage = Math.Min(wageWanted, avail);
+                        int wage = FiscalCreditSystem.TakeCityCredit(c, wageWanted, HouseholdKeepGold);
                         if (wage > 0)
                         {
-                            try { c.takeResource(R_Gold, wage); } catch { }
-                            int after = before;
-                            try { after = c.getResourcesAmount(R_Gold); } catch { }
-                            int moved = before - after;
-                            if (moved > 0) { hh += moved; WagesPaid += moved; wageMoved = moved; }
+                            // 验收首轮发现：此前只加到局部变量、漏写居民账户，工资会从城账扣掉后消失。
+                            // 必须立即落到持久化的居民信用账户，居民随后才能真实用这笔工资购粮。
+                            FiscalCreditSystem.AddHousehold(c, wage);
+                            FiscalCreditSystem.NotePrivateWageIncome(c, wage);
+                            hh += wage; WagesPaid += wage; wageMoved += wage;
                         }
                     }
 
-                    // ② 居民购粮：按粮价付钱给城市
+                    // ② 居民购粮：居民信用 → 城账；再交粮税入国库信用
                     int pWheat = CurrentPrice(c, "wheat");
                     int pMeat = CurrentPrice(c, "meat");
                     int pFish = CurrentPrice(c, "fish");
@@ -980,30 +991,28 @@ namespace ZongFaZhiExt.Economy
                     int paid = Math.Min(spend, hh);
                     if (paid > 0)
                     {
-                        int added = 0;
-                        try { added = c.addResourcesToRandomStockpile(R_Gold, paid); } catch { added = 0; }
-                        if (added < 0) added = 0;
-                        if (added > paid) added = paid;
-                        if (added > 0)
+                        int taken = FiscalCreditSystem.TakeHousehold(c, paid);
+                        if (taken > 0)
                         {
-                            hh -= added; FoodSpent += added; foodAdded = added;
-                            // 2026-12-18：粮税 10% —— 居民粮费里抽 10% 入国库（城代缴；居民照付 paid）
+                            hh -= taken; FoodSpent += taken;
+                            FiscalCreditSystem.AddCityCredit(c, taken);
+                            // 粮税 10%：从刚收到的城账信用转入国库信用（不发新钱）。
                             try
                             {
-                                int ft = (int)Math.Round(added * (double)FoodTaxRate, MidpointRounding.AwayFromZero);
+                                int ft = (int)Math.Round(taken * (double)FoodTaxRate, MidpointRounding.AwayFromZero);
                                 if (ft > 0)
                                 {
-                                    int b2 = 0; try { b2 = c.getResourcesAmount(R_Gold); } catch { b2 = 0; }
-                                    if (ft > b2) ft = b2;
-                                    if (ft > 0)
+                                    Kingdom fk = null; try { fk = c.kingdom; } catch { fk = null; }
+                                    // 2026-12-29：粮税不再走旧的多层E截留/侵蚀，统一按有效征收率只实扣净额入国库。
+                                    int actually = FiscalCreditSystem.EffectiveTaxAmount(fk, ft);
+                                    if (actually > 0)
                                     {
-                                        try { c.takeResource(R_Gold, ft); } catch { ft = 0; }
-                                        if (ft > 0)
+                                        int collected = FiscalCreditSystem.TakeCityCredit(c, actually, 0);
+                                        if (collected > 0)
                                         {
-                                            Kingdom fk = null; try { fk = c.kingdom; } catch { fk = null; }
-                                            if (fk != null) { try { AddTreasury(fk, ft); } catch { } }
-                                            FoodTax += ft;
-                                            foodAdded = added - ft;   // 城净入 = paid − 粮税
+                                            if (fk != null) { try { AddTreasury(fk, collected); } catch { } }
+                                            FoodTax += collected;
+                                            FiscalCreditSystem.NoteFoodTax(fk, collected);
                                         }
                                     }
                                 }
@@ -1012,16 +1021,7 @@ namespace ZongFaZhiExt.Economy
                         }
                     }
 
-                    // 把工资/粮费记进 KnownDelta，避免下年快照把「我方货币搬运」误判成 gold 趋势
-                    CityEconomy ec = GetEcon(c);
-                    if (ec != null)
-                    {
-                        Balance gb = ec.Get(R_Gold);
-                        if (wageMoved > 0) gb.KnownDelta -= wageMoved;
-                        if (foodAdded > 0) gb.KnownDelta += foodAdded;
-                    }
-
-                    try { c.data.set(KeyHousehold, hh); } catch { }
+                    // 城账/居民账户已经由 FiscalCreditSystem 的增减函数写回；实体库存没动，KnownDelta不用再改。
                 }
                 catch { }
             }
@@ -1144,6 +1144,7 @@ namespace ZongFaZhiExt.Economy
                 int v = GetTreasury(pKingdom);
                 pKingdom.data.set(KeyTreasury, v + pAmount);
                 TreasuryIn += pAmount;
+                FiscalCreditSystem.NoteTreasuryInflow(pAmount);
             }
             catch { }
         }
@@ -1156,7 +1157,11 @@ namespace ZongFaZhiExt.Economy
             {
                 int v = GetTreasury(pKingdom);
                 int take = Math.Min(v, pAmount);
-                if (take > 0) pKingdom.data.set(KeyTreasury, v - take);
+                if (take > 0)
+                {
+                    pKingdom.data.set(KeyTreasury, v - take);
+                    FiscalCreditSystem.NoteTreasuryOutflow(take);
+                }
                 return take;
             }
             catch { return 0; }
@@ -1333,14 +1338,17 @@ namespace ZongFaZhiExt.Economy
                 int poll = Math.Max(1, pop / 20);
                 int land = crops / 400;
                 int want = poll + land;
-                int gold = 0; try { gold = c.getResourcesAmount(R_Gold); } catch { gold = 0; }
-                int take = Math.Min(want, Math.Max(0, gold - LandTaxKeepGold));
-                if (take <= 0) continue;
-                try { c.takeResource(R_Gold, take); } catch { continue; }
+        // 2026-12-29：田赋/人丁税从城账实扣统一有效税额（E/朝龄漏损、公共财富正加成）。
+        // 旧高E田丁税返还已并入统一征收率，不再额外退款或重复侵蚀。
+        want = FiscalCreditSystem.EffectiveTaxAmount(k, want);
+        if (want <= 0) continue;
+        int take = FiscalCreditSystem.TakeCityCredit(c, want, LandTaxKeepGold);
+        if (take <= 0) continue;
                 try { AddTreasury(k, take); } catch { }
                 int pollPart = Math.Min(take, poll);
                 PollTax += pollPart;
                 LandTax += take - pollPart;
+                FiscalCreditSystem.NoteLandPollTax(k, take, pollPart);
             }
 
             // ② 岁拨回流：国库 > 100 的超出部分 50% 按人口拨回各城（城金有活水发工资→居民买粮→粮费/粮税回来）
@@ -1375,9 +1383,8 @@ namespace ZongFaZhiExt.Economy
                         if (p <= 0) continue;
                         int share = (int)((long)rebate * p / totalPop);
                         if (share <= 0) continue;
-                        int added = 0;
-                        try { added = c.addResourcesToRandomStockpile(R_Gold, share); } catch { added = 0; }
-                        if (added > 0) given += added;
+                        // 2026-12-25：岁拨拨的是财政信用，不是重新长出实体金币。
+                        try { FiscalCreditSystem.AddCityCredit(c, share); given += share; } catch { }
                     }
                     if (given > 0)
                     {
@@ -1433,10 +1440,13 @@ namespace ZongFaZhiExt.Economy
                 int mn = ZongFaZhiExt.States.MaintenanceSystem.LastNeed;
                 int mf = ZongFaZhiExt.States.MaintenanceSystem.LastPaidFood;
                 int mg = ZongFaZhiExt.States.MaintenanceSystem.LastPaidGold;
+                int mc = ZongFaZhiExt.States.MaintenanceSystem.LastPaidCredit;
+                int mct = ZongFaZhiExt.States.MaintenanceSystem.LastPaidFromCity;
+                int mtr = ZongFaZhiExt.States.MaintenanceSystem.LastPaidFromTreasury;
                 int ms = ZongFaZhiExt.States.MaintenanceSystem.LastShortfall;
                 int mb = ZongFaZhiExt.States.MaintenanceSystem.LastBroken;
                 int mr = ZongFaZhiExt.States.MaintenanceSystem.LastRepaired;
-                ExtLog.Info($"EconDiag: {pYear} 年 —— 总金 {total}（国库 {tr} + 城金 {cg} + 居民 {hh}；较上年 {d}）；税 田赋 {lt}+人丁 {pt}+粮税 {ft}+交易 {tt} = {lt + pt + ft + tt}；军费 金 {wg}+粮抵 {wfg}（{wfu} 粮）；岁拨 {rb}；维护 需 {mn}（粮抵 {mf}/金 {mg}；欠 {ms}；失修 {mb}、修复 {mr}）；运输损耗 粮 {tl} 单位/gold {tlg}");
+                ExtLog.Info($"EconDiag: {pYear} 年 —— 实体金 {total}（国库旧虚金 {tr} + 城金 {cg} + 居民旧虚金 {hh}；较上年 {d}）；税 田赋 {lt}+人丁 {pt}+粮税 {ft}+交易 {tt} = {lt + pt + ft + tt}；军费 旧金 {wg}+旧粮抵 {wfg}（{wfu} 粮）；岁拨 {rb}；维护 需 {mn}（财政信用实付 {mc}=城账 {mct}+国库 {mtr}；欠 {ms}；失修 {mb}、修复 {mr}）；运输损耗 粮 {tl} 单位/信用 {tlg}。财政信用总额见 FiscalDiag");
             }
             catch { }
         }

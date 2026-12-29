@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -123,7 +123,7 @@ namespace ZongFaZhiExt.Patches
                     HideAllIcons(nt);
 
                     // 设置文字与世界坐标
-                    var pos = new Vector3(a.centroidX + 0.5f, a.centroidY + 0.5f, 0f);
+                    Vector3 pos = AnchorOf(a);
                     _miSetText.Invoke(nt, new object[] { a.name, pos, 0 });
 
                     try { nt.gameObject.SetActive(true); } catch { }
@@ -139,6 +139,30 @@ namespace ZongFaZhiExt.Patches
             }
 
             ExtLog.Info($"GeoRegionNameplates: 创建 {ok} 个大区名牌（复用游戏预制体）");
+        }
+
+        /// <summary>大区质心的地图世界坐标（名牌固定挂在这个点上）。</summary>
+        private static Vector3 AnchorOf(GeoRegion.Area pArea)
+        {
+            return new Vector3(pArea.centroidX + 0.5f, pArea.centroidY + 0.5f, 0f);
+        }
+
+        /// <summary>
+        /// 2026-12-24：原版 NameplateText.setText 只转换一次世界坐标，之后不会自行跟随相机。
+        /// 重复调用 setText（同文案）→ updatePositionAndRect → camera.WorldToScreenPoint，
+        /// 让平移/缩放后的名牌重新贴回大区质心；文字与宽度缓存不变，不重建对象。
+        /// </summary>
+        private static void RefreshPositions()
+        {
+            if (_miSetText == null) return;
+            for (int i = 0; i < _own.Count; i++)
+            {
+                NameplateText nt = _own[i];
+                GeoRegion.Area a = _ownArea[i];
+                if (nt == null || a == null) continue;
+                try { _miSetText.Invoke(nt, new object[] { a.name ?? string.Empty, AnchorOf(a), 0 }); }
+                catch { }
+            }
         }
 
         // ═══════════ 隐藏 ═══════════
@@ -400,6 +424,9 @@ namespace ZongFaZhiExt.Patches
         public static void Tick()
         {
             if (!_visible) return;
+
+            // 视窗平移/缩放后把名牌重新投影到屏幕；必须每帧做（相机由游戏持续改动）。
+            RefreshPositions();
 
             NameplateManager mgr = FindManager();
             if (mgr == null || _fiActive == null) return;

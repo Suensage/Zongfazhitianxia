@@ -13,8 +13,9 @@ namespace ZongFaZhiExt.States
     ///
     /// 规则：
     ///   · 每城每年维护费 = Σ 建筑费率 + 本城道路格数 × ROAD_FEE_PER_TILE。
-    ///   · 粮抵（同军费口径，1 粮 = 1 gold，留 人口×1.0 口粮；排除据点；wheat→meat→fish→bread 扣）上限 FOOD_COVER_MAX=90%。
-    ///   · 余下金币：城金（留 GOLD_KEEP=5）→ 所属国国库 → 仍不足 = shortfall。
+    ///   · 2026-12-25 全物财政：维护费以统一财政信用计；不再直接扣实体粮或烧实体金币。
+    ///     城账信用→所属国国库；实付信用全部转给本城居民（公共工程工资回流）。物资已由 Fiscal.TenderWindow 折价入库。
+    ///     仍不足 = shortfall，按原宽限/优先级失修；旧常数 FOOD_COVER_MAX/GOLD_KEEP 保留供历史对照。
     ///   · shortfall>0：按优先级从低到高失修（house 最先、stockpile 永不失修）→ data["ext1_maint_bad"]=1 + setState(Ruins)（灰、不可用）。
     ///   · 次年足额付清 → 失修建筑 setState(Normal) 恢复。
     ///   · 道路：城市欠费时 → 该城名下道路（辖区路 + 最近城认领的荒野官道）每年拆 ROAD_DECAY_RATIO → 路网断 → 运输损耗回升。
@@ -58,9 +59,13 @@ namespace ZongFaZhiExt.States
 
         // 年结果（供 EconDiag / 验收）
         public static int LastNeed, LastPaidGold, LastPaidFood, LastShortfall, LastBroken, LastRepaired, LastRoadTiles, LastRoadDecayed, LastChargeBuildings;
+        // 2026-12-25 全物财政：LastPaidGold/LastPaidFood 保留旧字段名，但不再代表扣实体金/粮；
+        // 新诊断读 LastPaidCredit（=城账+国库转给本城居民的信用）。LastPaidGold 同步等于该数只为旧口径兼容。
+        public static int LastPaidCredit, LastPaidFromCity, LastPaidFromTreasury;
 
         // 累计
         public static int NeedTotal, PaidGoldTotal, PaidFoodTotal, BrokenTotal, RepairedTotal, RoadDecayedTotal;
+        public static int PaidCreditTotal, PaidFromCityTotal, PaidFromTreasuryTotal;
 
         private static readonly HashSet<Building> _badSet = new HashSet<Building>();
         private static bool _installed;
@@ -72,6 +77,8 @@ namespace ZongFaZhiExt.States
             _year = int.MinValue;
             LastNeed = LastPaidGold = LastPaidFood = LastShortfall = LastBroken = LastRepaired = LastRoadTiles = LastRoadDecayed = LastChargeBuildings = 0;
             NeedTotal = PaidGoldTotal = PaidFoodTotal = BrokenTotal = RepairedTotal = RoadDecayedTotal = 0;
+            LastPaidCredit = LastPaidFromCity = LastPaidFromTreasury = 0;
+            PaidCreditTotal = PaidFromCityTotal = PaidFromTreasuryTotal = 0;
         }
 
         public static void Install(Harmony pHarmony)
@@ -137,6 +144,7 @@ namespace ZongFaZhiExt.States
             _year = pYear;
 
             LastNeed = LastPaidGold = LastPaidFood = LastShortfall = LastBroken = LastRepaired = LastRoadTiles = LastRoadDecayed = LastChargeBuildings = 0;
+            LastPaidCredit = LastPaidFromCity = LastPaidFromTreasury = 0;
             try
             {
                 if (World.world == null || World.world.cities == null) return;
@@ -210,43 +218,20 @@ namespace ZongFaZhiExt.States
                         LastChargeBuildings += charged.Count;
                         LastRoadTiles += roadTiles;
 
-                        // 4) 粮抵（余粮 = countFoodTotal − ceil(pop×1.0)；≤90% 费用）
-                        int pop = 0; try { pop = c.getPopulationPeople(); } catch { pop = 0; }
-                        int stock = 0; try { stock = c.countFoodTotal(); } catch { stock = 0; }
-                        int reserve = (int)Math.Ceiling(pop * (double)FOOD_KEEP_PER_POP);
-                        int surplus = stock - reserve; if (surplus < 0) surplus = 0;
-                        int foodCap = (int)Math.Floor(need * (double)FOOD_COVER_MAX / Math.Max(0.01f, 1.0f));
-                        int foodUse = Math.Min(surplus, foodCap);
-                        int foodTaken = foodUse > 0 ? TakeCityFood(c, foodUse) : 0;
-
-                        // 5) 金：城金（留 5）→ 国库
-                        int goldNeed = need - foodTaken; if (goldNeed < 0) goldNeed = 0;
-                        int goldPaid = 0;
-                        if (goldNeed > 0)
-                        {
-                            int before = 0; try { before = c.getResourcesAmount("gold"); } catch { before = 0; }
-                            int fromCity = Math.Min(Math.Max(0, before - GOLD_KEEP), goldNeed);
-                            if (fromCity > 0)
-                            {
-                                try { c.takeResource("gold", fromCity); } catch { fromCity = 0; }
-                                int after = 0; try { after = c.getResourcesAmount("gold"); } catch { after = before; }
-                                int moved = before - after; if (moved < fromCity) fromCity = moved;
-                                goldPaid += Math.Max(0, fromCity);
-                            }
-                            int rem = goldNeed - goldPaid;
-                            if (rem > 0)
-                            {
-                                int fromTr = 0;
-                                try { fromTr = EconomySystem.TakeTreasury(k, rem); } catch { fromTr = 0; }
-                                goldPaid += fromTr;
-                            }
-                        }
-                        int paid = foodTaken + goldPaid;
+                        // 4-5) 2026-12-25 全物财政：维修从城账信用→国库信用支付，实付信用全额发给本城居民。
+                        // 物资已经由 Fiscal.TenderWindow 按储备/折扣折成城账信用；不再另走粮抵或烧实体金币。
+                        int creditCityPaid = 0, creditTrPaid = 0;
+                        int paid = FiscalCreditSystem.PayPublicExpense(c, k, need, "维护", out creditCityPaid, out creditTrPaid);
+                        int foodTaken = 0;
+                        int goldPaid = paid;
                         int shortfall = need - paid; if (shortfall < 0) shortfall = 0;
 
                         LastNeed += need;
                         LastPaidGold += goldPaid;
-                        LastPaidFood += foodTaken;
+                        LastPaidFood += 0;
+                        LastPaidCredit += paid;
+                        LastPaidFromCity += creditCityPaid;
+                        LastPaidFromTreasury += creditTrPaid;
                         LastShortfall += shortfall;
 
                         // 6) 判定失修/恢复
@@ -321,7 +306,7 @@ namespace ZongFaZhiExt.States
                             if (logs < 8)
                             {
                                 logs++;
-                                ExtLog.Info($"Maint: [{c.name}] 需 {need} gold（建筑 {charged.Count} 座 {buildFee:0.#} + 路 {roadTiles} 格 {roadFee:0.#}）→ 粮抵 {foodTaken} + 金 {goldPaid}（城金/国库）→ 欠 {shortfall}；失修 {newBroken} 座、修复 {restored} 座；拆路 {decayed} 格");
+                                ExtLog.Info($"Maint: [{c.name}] 需 {need} 财政信用（建筑 {charged.Count} 座 {buildFee:0.#} + 路 {roadTiles} 格 {roadFee:0.#}）→ 城账 {creditCityPaid}+国库 {creditTrPaid}={paid}，全额转给本城居民 → 欠 {shortfall}；失修 {newBroken} 座、修复 {restored} 座；拆路 {decayed} 格");
                             }
                         }
                     }
@@ -329,9 +314,10 @@ namespace ZongFaZhiExt.States
                 }
 
                 NeedTotal += LastNeed; PaidGoldTotal += LastPaidGold; PaidFoodTotal += LastPaidFood;
+                PaidCreditTotal += LastPaidCredit; PaidFromCityTotal += LastPaidFromCity; PaidFromTreasuryTotal += LastPaidFromTreasury;
                 BrokenTotal += LastBroken; RepairedTotal += LastRepaired; RoadDecayedTotal += LastRoadDecayed;
 
-                ExtLog.Info($"MaintDiag: {pYear} 年 —— 建筑 {LastChargeBuildings} 座、路 {LastRoadTiles} 格；需 {LastNeed} gold；实付 粮抵 {LastPaidFood} + 金 {LastPaidGold}（欠 {LastShortfall}）；失修 {LastBroken}（累计 {BrokenTotal}）、修复 {LastRepaired}；拆路 {LastRoadDecayed} 格；当前失修 {_badSet.Count} 座");
+                ExtLog.Info($"MaintDiag: {pYear} 年 —— 建筑 {LastChargeBuildings} 座、路 {LastRoadTiles} 格；需 {LastNeed} 信用；实付 财政信用 {LastPaidCredit}（城账 {LastPaidFromCity}+国库 {LastPaidFromTreasury}，全额转给居民；欠 {LastShortfall}）；失修 {LastBroken}（累计 {BrokenTotal}）、修复 {LastRepaired}；拆路 {LastRoadDecayed} 格；当前失修 {_badSet.Count} 座");
             }
             catch (Exception e)
             {

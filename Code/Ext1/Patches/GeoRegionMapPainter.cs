@@ -441,7 +441,7 @@ namespace ZongFaZhiExt.Patches
                     }
                     catch { }
 
-                    return h;
+            return h;
                 }
             }
             catch { return 0; }

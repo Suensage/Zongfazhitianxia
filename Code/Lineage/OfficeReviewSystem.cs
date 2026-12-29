@@ -341,7 +341,7 @@ namespace Chinese_Name.lineage
                 }
             }
             catch { }
-            ExtLog.Info($"OfficeDiag: {year} 年 —— 太守 {total}（宗室 {royal} / 非宗室 {total - royal}，宗室 {royalPct}%）；流官 {liu} / 土官 {tu}；考课 甲 {ga} 乙 {gb} 丙 {gc} 丁 {gd} 未考 {gn}；迁 {LastPromoted} 贬 {LastDemoted} 罢 {LastDismissed} 满任 {LastTermEnded} 改土归流 {LastConverted} 削流为土 {LastDowngraded}；秩 二千石 {r1} / 千石 {r2} / 六百石 {r3}；平均任期 {avgTen:0.0} 年、最长 {tenMax}；空缺 {vacant}；俸 应发 {LastSalaryGrainDue} 粮+{LastSalaryGoldDue} 金、实发 {LastSalaryGrainPaid} 粮+{LastSalaryGoldPaid} 金（欠 {LastSalaryOwed}，累计欠俸 {owedNow}）");
+                ExtLog.Info($"OfficeDiag: {year} 年 —— 太守 {total}（宗室 {royal} / 非宗室 {total - royal}，宗室 {royalPct}%）；流官 {liu} / 土官 {tu}；考课 甲 {ga} 乙 {gb} 丙 {gc} 丁 {gd} 未考 {gn}；迁 {LastPromoted} 贬 {LastDemoted} 罢 {LastDismissed} 满任 {LastTermEnded} 改土归流 {LastConverted} 削流为土 {LastDowngraded}；秩 二千石 {r1} / 千石 {r2} / 六百石 {r3}；平均任期 {avgTen:0.0} 年、最长 {tenMax}；空缺 {vacant}；俸 应付 {LastSalaryGrainDue + LastSalaryGoldDue} 财政信用、实发并回流居民 {LastSalaryGoldPaid} 信用（欠 {LastSalaryOwed}，累计欠俸 {owedNow}；2026-12-25全物财政）");
         }
 
         // ═══════════ 2026-12-18 P1：迁转 ═══════════
@@ -522,42 +522,16 @@ namespace Chinese_Name.lineage
             if (pActor == null || pActor.data == null) return;
             if (pGrainNeed <= 0 && pGoldNeed <= 0) return;
             LastSalaryGrainDue += pGrainNeed; LastSalaryGoldDue += pGoldNeed;
-
-            int grainGot = 0;
-            if (pGrainNeed > 0)
-            {
-                int pop = 0, stock = 0;
-                try { pop = pCity.getPopulationPeople(); } catch { pop = 0; }
-                try { stock = pCity.countFoodTotal(); } catch { stock = 0; }
-                int reserve = (int)Math.Ceiling(pop * 1.0);
-                int avail = stock - reserve;
-                if (avail > 0) grainGot = TakeCityFood(pCity, Math.Min(avail, pGrainNeed));
-            }
-
-            int goldNeed = pGoldNeed + (pGrainNeed - grainGot);
-            int goldGot = 0;
-            if (goldNeed > 0)
-            {
-                int before = 0;
-                try { before = pCity.getResourcesAmount("gold"); } catch { before = 0; }
-                int fromCity = Math.Min(Math.Max(0, before - SALARY_GOLD_KEEP), goldNeed);
-                if (fromCity > 0)
-                {
-                    try { pCity.takeResource("gold", fromCity); } catch { fromCity = 0; }
-                    int after = 0; try { after = pCity.getResourcesAmount("gold"); } catch { after = before; }
-                    int moved = before - after; if (moved < fromCity) fromCity = moved; if (fromCity < 0) fromCity = 0;
-                    goldGot += fromCity;
-                }
-                int rem = goldNeed - goldGot;
-                if (rem > 0 && pK != null)
-                {
-                    int t = 0; try { t = EconomySystem.TakeTreasury(pK, rem); } catch { t = 0; }
-                    if (t > 0) goldGot += t;
-                }
-            }
-
-            LastSalaryGrainPaid += grainGot; LastSalaryGoldPaid += goldGot;
-            int unpaid = (pGrainNeed - grainGot) + (pGoldNeed) - goldGot;
+            // 2026-12-25 全物财政：粮俸与金俸合并为财政信用支出，从城账/国库划入本城居民账户。
+            // 实发的信用全额回流居民；不再从城库扣实体粮或实体金币后让它们消失。
+            int totalNeed = pGrainNeed + pGoldNeed;
+            int fromCity = 0, fromTreasury = 0;
+            int salaryGot = 0;
+            // 2026-12-26 长局返修：官俸仍从城账/国库扣，但按人口分散给全国各城居民，避免俸禄只淤积在少数都城。
+            try { salaryGot = FiscalCreditSystem.PaySalaryExpense(pCity, pK, totalNeed, out fromCity, out fromTreasury); } catch { salaryGot = 0; }
+            LastSalaryGrainPaid += 0;
+            LastSalaryGoldPaid += salaryGot;   // 字段名沿用旧诊断；现为实发财政信用
+            int unpaid = totalNeed - salaryGot;
             if (unpaid < 0) unpaid = 0;
             if (unpaid > 0)
             {

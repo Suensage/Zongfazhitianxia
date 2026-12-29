@@ -8,7 +8,8 @@ namespace Chinese_Name;
 ///
 /// 原版亚种的 lifespan 来自染色体里随机抽到的 lifespan 基因（5 / 20 / 50 / 100 求和），
 /// 上帝造种族时可能掷出寿命 5 的「人」或寿命 150 的精灵。开关打开后，四个可玩人形种族
-/// （human / elf / orc / dwarf）的 lifespan 在重算完基因后夹到 [70, 85]，种族之间寿命同档。
+/// （human / elf / orc / dwarf）的 lifespan 在重算完基因后夹到 [50, 65]。
+/// 2026-12-24 用户方案：特质/门第加成仍保留，最终老死门槛封顶70（见 LifespanRuleCore.NaturalLifespan）。
 /// 判据不是 asset.is_humanoid——那个标记只给冷族/亡灵/法师/恶魔/土匪，见 LifespanRuleCore。
 ///
 /// 在 Subspecies.recalcBaseStats 的 calculateAgeRelatedStats 前夹取，让原版按最终寿命

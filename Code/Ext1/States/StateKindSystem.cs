@@ -159,6 +159,8 @@ namespace ZongFaZhiExt.States
         public static StateKind GetKind(Kingdom pKingdom)
         {
             if (!Enabled || pKingdom == null || pKingdom.data == null) return StateKind.Agrarian;
+            // 野国（nomads_human/动物/自然等）不是国家，不参与国家分类，也不能被写分类键或改国号。
+            try { if (pKingdom.wild || !pKingdom.isCiv()) return StateKind.Agrarian; } catch { return StateKind.Agrarian; }
 
             try
             {
@@ -194,9 +196,17 @@ namespace ZongFaZhiExt.States
                     return StateKind.Colony;
                 }
 
-                // 手动设置：永远以存档为准
-                // 自动判定：只有规则版本一致才沿用，否则按新规则重判（用于规则调整后刷新旧存档）
-                if (stored && (manual || ruleVer == RULE_VERSION))
+            // 2026-12-28 长局事故：旧AutoClassify把“拥有任一营寨城的正常国”写成了自动bandit。
+            // 真正流寇都由BanditSystem.SetKind手动设类(manual=true)；非手动的bandit只能来自这条错误自动判定。
+            // 不再沿用错误存档，掉落自动重判；自动判定本身永远不再产生Bandit。
+            bool poisonedAutoBandit = stored && kind == StateKind.Bandit && !manual;
+            if (poisonedAutoBandit)
+            {
+                try { ExtLog.Info($"StateKind: [{pKingdom.name ?? "?"}] 清除旧的错误自动流寇判定 → 按正常城市重判"); } catch { }
+            }
+            // 手动设置：永远以存档为准
+            // 自动判定：只有规则版本一致且不是上述错误流寇档才沿用，否则按新规则重判。
+            if (stored && !poisonedAutoBandit && (manual || ruleVer == RULE_VERSION))
                 {
                     _cache[id] = kind;
                     return kind;
@@ -804,6 +814,7 @@ namespace ZongFaZhiExt.States
         public static void ForceCityKind(City pCity, StateKind pKind, bool pForced)
         {
             if (pCity == null || pCity.data == null) return;
+            try { Kingdom ck = pCity.kingdom; if (ck != null && ck.wild) return; } catch { return; }
             try
             {
                 pCity.data.set(KeyCityKind, ToKey(pKind));
@@ -816,6 +827,7 @@ namespace ZongFaZhiExt.States
         public static void ForceKingdomKind(Kingdom pKingdom, StateKind pKind)
         {
             if (pKingdom == null || pKingdom.data == null) return;
+            try { if (pKingdom.wild || !pKingdom.isCiv()) return; } catch { return; }
             try
             {
                 long id = pKingdom.getID();
@@ -901,7 +913,9 @@ namespace ZongFaZhiExt.States
             try
             {
                 if (IsColonyKingdom(pKingdom)) return StateKind.Colony;
-                if (HasBanditCampCity(pKingdom)) return StateKind.Bandit;
+            // 不再按“拥有营寨城”自动判Bandit：流寇是BanditSystem手动创建的特别国体。
+            // 大军攻占一个流寇营寨后仍可保有十余座正常城市；此前这里把整国变成流寇，
+            // 随后流寇乏食/众散清理把整国城市全部removeObject，造成191年13城连锁废弃。
 
                 List<City> cities = pKingdom.cities;
                 if (cities == null || cities.Count == 0) return StateKind.Agrarian;
@@ -994,6 +1008,7 @@ namespace ZongFaZhiExt.States
                     Kingdom k = list[i];
                     if (k == null || k.data == null) continue;
                     try { if (k.isRekt() || !k.isAlive()) continue; } catch { continue; }
+                    try { if (k.wild || !k.isCiv()) continue; } catch { continue; }
 
                     // 殖民地：性质由 ColonySystem 管理（纳贡/独立），不参与年度重判
                     if (IsColonyKingdom(k)) continue;
@@ -1208,6 +1223,7 @@ namespace ZongFaZhiExt.States
                     Kingdom k = list[i];
                     if (k == null || k.data == null) continue;
                     try { if (k.isRekt()) continue; } catch { }
+                    try { if (k.wild || !k.isCiv()) continue; } catch { continue; }
 
                     GetKind(k);   // 未判定的会在这里自动判定并写档
                 }
@@ -1235,6 +1251,7 @@ namespace ZongFaZhiExt.States
                 {
                     Kingdom k = list[i];
                     if (k == null || k.data == null) continue;
+                    try { if (k.wild || !k.isCiv()) continue; } catch { continue; }
 
                     StateKind kind = GetKind(k);
                     if (kind == StateKind.Nomadic) NomadicCount++;

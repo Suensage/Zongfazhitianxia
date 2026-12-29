@@ -146,6 +146,63 @@ namespace ZongFaZhiExt.Armies
                     pHarmony.Patch(rem, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(KingdomRemovePrefix)));
                     ExtLog.Info("CentralArmy: 已挂 KingdomManager.removeObject（移除王国前把残留单位改籍野人国，防悬空 kingdom NRE）");
                 }
+
+                // 2026-12-24 报错修：悬空单位可能在本帧巡检之后才出现，等下一轮 20 帧巡检已来不及。
+                // 在三个最初报错入口前即时自愈；不改原版主体逻辑，只拦/修不合法的 Actor。
+                MethodInfo look = typeof(Actor).GetMethod("isAllowedToLookForEnemies",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (look != null)
+                {
+                    pHarmony.Patch(look, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(AllowedLookPrefix)));
+                    ExtLog.Info("DanglingActorGuard: 已挂 Actor.isAllowedToLookForEnemies");
+                }
+                else ExtLog.Warn("DanglingActorGuard: 未找到 Actor.isAllowedToLookForEnemies");
+
+                Type chunkType = typeof(Actor).Assembly.GetType("ChunkObjectContainer");
+                MethodInfo addActor = chunkType != null ? chunkType.GetMethod("addActor",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
+                if (addActor != null)
+                {
+                    pHarmony.Patch(addActor, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(ChunkAddActorPrefix)));
+                    ExtLog.Info("DanglingActorGuard: 已挂 ChunkObjectContainer.addActor");
+                }
+                else ExtLog.Warn("DanglingActorGuard: 未找到 ChunkObjectContainer.addActor");
+
+                Type layerType = typeof(Actor).Assembly.GetType("UnitLayer");
+                MethodInfo dirty = layerType != null ? layerType.GetMethod("UpdateDirty",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
+                if (dirty != null)
+                {
+                    pHarmony.Patch(dirty, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(BeforeUnitLayerDirty)));
+                    ExtLog.Info("DanglingActorGuard: 已挂 UnitLayer.UpdateDirty（绘层前自愈存活悬空单位）");
+                }
+                else ExtLog.Warn("DanglingActorGuard: 未找到 UnitLayer.UpdateDirty");
+
+                // 2026-12-26 报错实机：招安流寇国除后3艘Boats悬空，MapBox→SimObjectsZones.checkUnits→addUnit
+                // 在检测 pActor.kingdom.isCiv()/asset 前就 NRE；UnitLayer守卫触发太晚。
+                // 在区域重算的第一入口先做同一套安全改籍/回收，已有效的单位直接放行。
+                Type zonesType = typeof(Actor).Assembly.GetType("SimObjectsZones");
+                MethodInfo zonesAddUnit = zonesType != null ? zonesType.GetMethod("addUnit",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null,
+                    new[] { typeof(Actor), typeof(WorldTile) }, null) : null;
+                if (zonesAddUnit != null)
+                {
+                    pHarmony.Patch(zonesAddUnit, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(BeforeZonesAddUnit)));
+                    ExtLog.Info("DanglingActorGuard: 已挂 SimObjectsZones.addUnit（区域重算前回收/拦下悬空单位，防addUnit NRE）");
+                }
+                else ExtLog.Warn("DanglingActorGuard: 未找到 SimObjectsZones.addUnit");
+
+                // 2026-12-26 实机：失国君主/流寇王被改籍nomads_human后残留王职行为，野人国竟建出苏州并成为“异常国家”。
+                // 再在建城行为入口拦一道：只有非野、isCiv的王国君主可执行原版建城扩张；野人/动物/失效王国直接跳过。
+                Type kingFoundType = typeof(Actor).Assembly.GetType("BehKingCheckNewCityFoundation");
+                MethodInfo kingFoundExecute = kingFoundType != null ? kingFoundType.GetMethod("execute",
+                    BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Actor) }, null) : null;
+                if (kingFoundExecute != null)
+                {
+                    pHarmony.Patch(kingFoundExecute, prefix: new HarmonyMethod(typeof(CentralArmySystem), nameof(BeforeKingCheckNewCityFoundation)));
+                    ExtLog.Info("CentralArmy: 已挂 BehKingCheckNewCityFoundation（野国/非文明不得建城，防nomads_human被立国）");
+                }
+                else ExtLog.Warn("CentralArmy: 未找到 BehKingCheckNewCityFoundation.execute");
             }
             catch (Exception e) { ExtLog.Warn("CentralArmy: updateCityStatus 挂载失败 " + e.Message); }
         }
@@ -156,18 +213,29 @@ namespace ZongFaZhiExt.Armies
         /// </summary>
         internal static int RehomeDangling()
         {
+            return RehomeDangling(false);
+        }
+
+        /// <summary>仅处理仍 isAlive 的悬空单位；绘层/守卫热路径用，避免反复改将死已死单位。</summary>
+        internal static int RehomeLiveDangling()
+        {
+            return RehomeDangling(true);
+        }
+
+        private static int RehomeDangling(bool pAliveOnly)
+        {
             int n = 0;
             try
             {
                 if (World.world == null || World.world.units == null) return 0;
                 List<Actor> all = World.world.units.getSimpleList();
                 if (all != null)
-                    for (int i = 0; i < all.Count; i++) { Actor a = all[i]; if (TryRehomeOneDangling(a)) n++; }
-                try
+                    for (int i = 0; i < all.Count; i++) { Actor a = all[i]; if (TryRehomeOneDangling(a, pAliveOnly)) n++; }
+                if (!pAliveOnly) try
                 {
                     List<Actor> dying = World.world.units.units_only_dying;
                     if (dying != null)
-                        for (int i = 0; i < dying.Count; i++) { Actor a = dying[i]; if (TryRehomeOneDangling(a)) n++; }
+                        for (int i = 0; i < dying.Count; i++) { Actor a = dying[i]; if (TryRehomeOneDangling(a, false)) n++; }
                 }
                 catch { }
             }
@@ -175,21 +243,133 @@ namespace ZongFaZhiExt.Armies
             return n;
         }
 
-        private static bool TryRehomeOneDangling(Actor a)
+        private static readonly FieldInfo _aliveField = typeof(NanoObject).GetField("_alive",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+
+        /// <summary>data/asset 已空的残破 Actor：不能走 setAlive(false)（会再读 data），直接清私有存活位。</summary>
+        private static bool NeutralizeBrokenActor(Actor a)
         {
             try
             {
-                if (a == null || a.data == null || a.asset == null) return false;
+                if (a == null || _aliveField == null || !a.isAlive()) return false;
+                _aliveField.SetValue(a, false);
+                try { World.world.units.somethingChanged(); } catch { }
+                return !a.isAlive();
+            }
+            catch { return false; }
+        }
+
+        private static bool TryRehomeOneDangling(Actor a, bool pAliveOnly)
+        {
+            try
+            {
+                if (a == null) return false;
+                bool alive = false;
+                try { alive = a.isAlive(); } catch { }
+                if (pAliveOnly && !alive) return false;
+
+                // 2026-12-24：上一版在 a.data==null 时直接 return，漏掉「data 已 Dispose 但仍 _alive=true」的僵尸单位；
+                // 之后的 getID/isAllowedToLookForEnemies/UnitLayer 读 kingdom.data 会 NRE。清存活位使其退出存活循环。
+                if (a.data == null || a.asset == null)
+                {
+                    if (!alive) return false;
+                    bool done = NeutralizeBrokenActor(a);
+                    if (done) ExtLog.Info("DanglingActorGuard: 残破单位（data/asset=null）→ 置为不存活，防悬空 NRE");
+                    return done;
+                }
                 Kingdom kd = a.kingdom;
-                if (kd != null && kd.data != null) return false;
+                if (kd != null && kd.data != null && kd.asset != null) return false;
                 Kingdom wild = null;
                 try { wild = World.world.kingdoms_wild.get(a.asset.kingdom_id_wild); } catch { }
                 ExtLog.Info("CentralArmy: 悬空王国单位 [" + (a.name ?? "?") + "]（" + (kd == null ? "kingdom=null" : "原国已销毁") + "）→ 改籍野人国 [" + (wild != null ? (wild.name ?? "?") : "空") + "]");
                 if (wild == null || wild.data == null) return false;
+                // 2026-12-24：旧版只 joinKingdom(wild)，留着旧城/旧军引用；旧城/旧军的延迟清理会把已改籍者的 kingdom 再搞坏。
+                // 先安全摘掉军籍/城籍，再入野人国；每一步独立兜底，kingdom 已 null 时不能走 removeFromPreviousFaction（王会读 kingdom）。
+                if (alive)
+                {
+                    try { a.stopBeingWarrior(); } catch { }
+                    try { if (a.army != null) a.setArmy(null); } catch { }
+                    try { a.joinCity(null); } catch { }
+                    // 2026-12-26：原流寇王等改籍野人后仍保留旧王务行为，曾在nomads_human建城。回收时清任务/AI，不赋予野人建国能力。
+                    try { a.cancelAllBeh(); } catch { }
+                }
                 try { a.joinKingdom(wild); } catch { }
                 return a.kingdom == wild;
             }
             catch { return false; }
+        }
+
+        /// <summary>入口前即时守卫：有效（有 data/asset 且 kingdom.data 有效）返 true 让原方法继续；否则先自愈。</summary>
+        private static bool GuardActorAtEntry(Actor a)
+        {
+            try
+            {
+                if (a == null) return false;
+                bool alive = false;
+                try { alive = a.isAlive(); } catch { }
+                if (!alive) return false;
+                if (a.data == null || a.asset == null) { TryRehomeOneDangling(a, true); return false; }
+                if (a.kingdom == null || a.kingdom.data == null || a.kingdom.asset == null)
+                {
+                    TryRehomeOneDangling(a, true);
+                    if (a.kingdom == null || a.kingdom.data == null || a.kingdom.asset == null) return false;
+                }
+                return a.data != null && a.asset != null;
+            }
+            catch { return false; }
+        }
+
+        private static bool AllowedLookPrefix(Actor __instance, ref bool __result)
+        {
+            try
+            {
+                if (GuardActorAtEntry(__instance)) return true;
+                __result = false;
+                return false;
+            }
+            catch { __result = false; return false; }
+        }
+
+        private static bool ChunkAddActorPrefix(Actor pActor)
+        {
+            try { return GuardActorAtEntry(pActor); }
+            catch { return false; }
+        }
+
+        /// <summary>SimObjectsZones.addUnit(Actor,WorldTile) Prefix：原版会在 pActor.kingdom.isCiv() 处解引用失效王国。先修复/拦下。</summary>
+        private static bool BeforeZonesAddUnit(Actor pActor)
+        {
+            try { return GuardActorAtEntry(pActor); }
+            catch { return false; }
+        }
+
+        /// <summary>野国/非文明王不得执行原版建国扩张；有效文明君主（农耕/游牧/商业）照常。</summary>
+        private static bool BeforeKingCheckNewCityFoundation(Actor pActor)
+        {
+            try
+            {
+                if (pActor == null || pActor.data == null || pActor.asset == null) return false;
+                Kingdom k = pActor.kingdom;
+                if (k == null || k.data == null || k.asset == null) return false;
+                if (k.wild) return false;
+                if (!k.isCiv()) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static int _layerGuardFrame = -1;
+        private static void BeforeUnitLayerDirty()
+        {
+            try
+            {
+                int f = 0; try { f = UnityEngine.Time.frameCount; } catch { }
+                if (f == _layerGuardFrame) return;
+                _layerGuardFrame = f;
+                int n = RehomeLiveDangling();
+                if (n > 0) ExtLog.Info("DanglingActorGuard: UnitLayer 绘层前即时回收 " + n + " 个存活悬空单位");
+            }
+            catch { }
         }
 
         /// <summary>2026-12-22：王国移除前，把所有仍指向它的单位（活着的 + 将死的 + 船）改籍野人国，别留悬空 kingdom。</summary>
@@ -213,6 +393,7 @@ namespace ZongFaZhiExt.Armies
                         if (alive)
                         {
                             try { if (a.kingdom == __instance) a.removeFromPreviousFaction(); } catch { }   // 解甲/离城（含船长、王）
+                            try { a.cancelAllBeh(); } catch { }   // 清残留王职/任务，改籍野人后不再执行建国
                         }
                         try { a.joinKingdom(wild); } catch { }
                     }
@@ -848,32 +1029,36 @@ namespace ZongFaZhiExt.Armies
                 int fee = (int)Math.Ceiling(count * UpkeepPerHead);
                 if (fee <= 0) return;
 
-                int maxByFood = (int)Math.Floor(fee * 0.90);
-                int foodUse = 0;
-                if (maxByFood > 0) { try { foodUse = MoneyDiplomacySystem.TakeGrain(k, maxByFood); } catch { foodUse = 0; } }
-                if (foodUse < 0) foodUse = 0;
-                if (foodUse > fee) foodUse = fee;
-                int goldNeed = fee - foodUse;
-
-                int fromTreasury = 0;
-                if (goldNeed > 0) { try { fromTreasury = ZongFaZhiExt.Economy.EconomySystem.TakeTreasury(k, goldNeed); } catch { fromTreasury = 0; } }
-                if (fromTreasury < 0) fromTreasury = 0;
-                int fromCities = 0;
-                if (fromTreasury < goldNeed)
-                {
-                    try { fromCities = MoneyDiplomacySystem.TakeGold(k, goldNeed - fromTreasury, UpkeepKeepPerCity); } catch { fromCities = 0; }
-                }
-                int taken = fromTreasury + fromCities;
-                int shortfall = goldNeed - taken;
+                // 2026-12-25 全物财政：中央军常饷从财政信用支付，国库/城账实付部分全部回到本国居民账户；
+                // 不再拿实体粮和实体金币当一次性开销销毁。缺款仍按原规则逃兵。
+                int taken = 0;
+                try { taken = ZongFaZhiExt.Economy.FiscalCreditSystem.PayNationalExpense(k, fee, UpkeepKeepPerCity, "常饷"); } catch { taken = 0; }
+                int shortfall = fee - taken;
                 int deserters = 0;
                 if (shortfall > 0)
                 {
                     int want = shortfall / UpkeepDesertPerGold;
                     deserters = DemoteCentral(k, a, want);
                 }
-                ExtLog.Info("CentralArmy: [" + (k.name ?? "?") + "] 常饷 " + fee + " gold（" + count + " 人）→ 粮抵 " + foodUse +
-                            " → 金 " + taken + "（国库 " + fromTreasury + " + 城库 " + fromCities + "）" +
-                            (shortfall > 0 ? "；缺 " + shortfall + " → 逃兵 " + deserters : ""));
+                // 2026-12-29 财政硬后果：当年新缺饷已按原规则逃兵；未清新旧欠账还令中央军来年继续流失。
+                int oldArrearsDeserters = 0;
+                try
+                {
+                    int rate = ZongFaZhiExt.Economy.FiscalArrearsLedger.ArmyAttritionPermille(k);
+                    int remaining = Math.Max(0, count - deserters);
+                    if (rate > 0 && remaining > 0)
+                    {
+                        int wantOld = Math.Max(1, (int)Math.Ceiling(remaining * rate / 1000.0));
+                        oldArrearsDeserters = DemoteCentral(k, a, wantOld);
+                        ZongFaZhiExt.Economy.FiscalArrearsLedger.ArmyDesertersThisYear += oldArrearsDeserters;
+                        // Only actual demotions enter history; the computed risk alone writes nothing.
+                        ZongFaZhiExt.Economy.FiscalArrearsLedger.NoteOldArrearsDeserters(k, pYear, oldArrearsDeserters);
+                    }
+                }
+                catch { oldArrearsDeserters = 0; }
+                ExtLog.Info("CentralArmy: [" + (k.name ?? "?") + "] 常饷 " + fee + " 财政信用（" + count + " 人）→ 实付并回流居民 " + taken +
+                            (shortfall > 0 ? "；缺 " + shortfall + " → 逃兵 " + deserters : "") +
+                            (oldArrearsDeserters > 0 ? "；旧欠账续逃兵 " + oldArrearsDeserters : ""));
             }
             catch { }
         }

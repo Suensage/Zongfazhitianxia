@@ -213,6 +213,7 @@ internal static class ChronicleLayout
         entries = deduped;
 
         entries.Sort(Compare);
+        ChronicleOrdering.RepairSameYear(entries, e => e.year, e => e.text);
         return entries;
     }
 

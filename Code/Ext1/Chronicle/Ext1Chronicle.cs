@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -128,7 +128,7 @@ namespace ZongFaZhiExt.Chronicle
         /// pKind      本纪分类（territory/revolt/plot/law/war）
         /// pClassical 文言
         /// </summary>
-        public static void Log(Kingdom pKingdom, string pKind, string pClassical)
+        public static void Log(Kingdom pKingdom, string pKind, string pClassical, int pYear = -1)
         {
             EnsureReady();
 
@@ -137,7 +137,9 @@ namespace ZongFaZhiExt.Chronicle
                 // ── 国史：文言 ──
                 if (pKingdom != null && !string.IsNullOrEmpty(pClassical))
                 {
-                    int year = Date.getCurrentYear();
+                    // Annual fiscal capture already knows its accounting year; do not let a tick
+                    // crossing New Year attach the entry to the following reign/year.
+                    int year = pYear > 0 ? pYear : Date.getCurrentYear();
 
                     if (_miRegister != null)
                     {
@@ -152,6 +154,42 @@ namespace ZongFaZhiExt.Chronicle
             }
 
 
+        }
+
+        /// <summary>
+        /// 城市消亡：写入故国当任的本纪，实录同源同条；无活王时挂账本最后一任。
+        /// 只收真正失去城市（城空转中立、直接移除）的事件；城陷易主另走 CityLost/CityTaken，不在这里重复。
+        /// </summary>
+        public static bool CityPerished(Kingdom pKingdom, City pCity, string pReason)
+        {
+            try
+            {
+                if (pKingdom == null || pCity == null) return false;
+                string cn = string.Empty;
+                try { cn = (pCity.name ?? string.Empty).Trim(); } catch { }
+                if (cn.Length == 0) return false;
+
+                string reason = pReason ?? string.Empty;
+                string text = reason == "orphan" ? cn + "无主，遂废。"
+                            : reason == "removed" ? cn + "废。"
+                            : cn + "无人，遂废。";
+                int year = Date.getCurrentYear();
+                if (year <= 0) return false;
+
+                bool ok = Chinese_Name.debug.ChronicleEvents.Register(
+                    pKingdom, year, Chinese_Name.debug.ReignEvent.TERRITORY, text,
+                    Chinese_Name.debug.ReignTag.CityPerished);
+                if (!ok)
+                    ok = Chinese_Name.debug.ChronicleEvents.RegisterToLastRecord(
+                        pKingdom, year, Chinese_Name.debug.ReignEvent.TERRITORY, text,
+                        Chinese_Name.debug.ReignTag.CityPerished);
+                return ok;
+            }
+            catch (Exception e)
+            {
+                ExtLog.Debug("Ext1Chronicle.CityPerished: " + e.Message);
+                return false;
+            }
         }
 
         /// <summary>已停用：不再用屏幕飞字，事件只写本纪/国史。</summary>
@@ -351,9 +389,9 @@ namespace ZongFaZhiExt.Chronicle
         /// pKind 用 CountryEventKind 里的 String（Reparations / PeaceTreaty / Colony* / Stronghold* / RaidSacked / Renamed / Note …）。
         /// pNote 必须是完整成句（全史正文直接取 note）；同国同年同 kind 同对同城会按幂等键去重。
         /// </summary>
-        private static void RecordCountry(Kingdom pKingdom, string pKind, string pNote,
-                                          Kingdom pRelated = null, City pCity = null,
-                                          string pOldName = null, string pNewName = null)
+        internal static void RecordCountry(Kingdom pKingdom, string pKind, string pNote,
+            Kingdom pRelated = null, City pCity = null,
+            string pOldName = null, string pNewName = null, int pYear = -1)
         {
             if (pKingdom == null || string.IsNullOrEmpty(pKind) || string.IsNullOrEmpty(pNote)) return;
             EnsureReady();
@@ -361,8 +399,11 @@ namespace ZongFaZhiExt.Chronicle
 
             try
             {
-                int year = 0;
-                try { year = Date.getCurrentYear(); } catch { }
+                int year = pYear;
+                if (year <= 0)
+                {
+                    try { year = Date.getCurrentYear(); } catch { year = 0; }
+                }
 
                 long relatedId = pRelated != null ? pRelated.getID() : -1L;
                 string relatedName = pRelated != null ? (pRelated.name ?? string.Empty) : string.Empty;

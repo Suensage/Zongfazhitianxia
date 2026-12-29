@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using ZongFaZhiExt.Core;
@@ -258,7 +258,10 @@ namespace ZongFaZhiExt.States
                 try { LivestockSystem.MigrateFromCity(pVictim, pTarget); } catch { }
 
                 // 3) 移除城市（原版唯一入口）
+                // 2026-12-24：下面 NomadAbandon 已有专门史笔，先打凭证防 removeObject 兜底钩子重复写。
+                try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.MarkRecorded(pVictim); } catch { }
                 World.world.cities.removeObject(pVictim);
+                ZongFaZhiExt.Cities.StrongholdSystem.RefreshSmoothCityBordersAfterRemoval();
 
                 Abandoned++;
                 MovedActors += moved;

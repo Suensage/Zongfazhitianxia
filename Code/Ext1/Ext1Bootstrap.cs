@@ -185,6 +185,7 @@ namespace ZongFaZhiExt
                     ZongFaZhiExt.States.BanditSystem.Install(_harmony);
                     ZongFaZhiExt.States.FastForward.Reset();
                     ZongFaZhiExt.States.AllianceStability.Reset();
+                    ZongFaZhiExt.States.PlotAllianceGuard.Install(_harmony);
                     ZongFaZhiExt.States.DeadKingdomGuard.Reset();
                     ZongFaZhiExt.Patches.ProjectileGuard.Reset();
                 });
@@ -195,6 +196,7 @@ namespace ZongFaZhiExt
                     ZongFaZhiExt.Economy.EconomySystem.Reset();
                     ZongFaZhiExt.Economy.ProductionSystem.Reset();
                     ZongFaZhiExt.Economy.ProductionSystem.Install(_harmony);
+                    ZongFaZhiExt.Economy.FiscalContinuitySystem.Install(_harmony);
                 });
 
                 // 需求20：商业城市 / 商业国家（希腊城邦式）
@@ -254,7 +256,15 @@ namespace ZongFaZhiExt
                 {
                     ZongFaZhiExt.States.PeaceTalksSystem.Reset();
                     ZongFaZhiExt.States.PeaceTalksSystem.Install(_harmony);
+                    ZongFaZhiExt.States.GrudgeSystem.Reset();
                     ZongFaZhiExt.Core.SafetyGuard.Reset();
+                });
+
+                // 2026-12-24：温和周期瘟疫（接管原版 plague 即时传播/伤害；随年份 Tick）
+                SafeCall("周期瘟疫", delegate
+                {
+                    ZongFaZhiExt.States.EpidemicSystem.Reset();
+                    ZongFaZhiExt.States.EpidemicSystem.Install(_harmony);
                 });
 
                 // 2026-12-18 二期：建筑/道路维护（粮抵≤90% → 城金 → 国库 → 失修/拆路；Building.isUsable postfix）
@@ -268,6 +278,12 @@ namespace ZongFaZhiExt
                 SafeCall("金矿上限", delegate
                 {
                     ZongFaZhiExt.Cities.GoldMineCapSystem.Install(_harmony);
+                });
+
+                // 2026-12-24：城市消亡入本纪/实录（空城转中立 + 直接移除兜底）
+                SafeCall("城市消亡入史", delegate
+                {
+                    ZongFaZhiExt.Chronicle.CityPerishedChronicle.Install(_harmony);
                 });
 
                 // 2026-12-18 报错修：残留建筑守卫（ChunkObjectContainer.addBuilding prefix：data==null 跳过 → 防 SimObjectsZones NRE）

@@ -1389,6 +1389,9 @@ namespace ZongFaZhiExt.States
         {
             City camp = GetCamp(k);
             if (camp == null) return;
+            // 2026-12-27实机：弃寨先迁部众、拆建筑再removeObject，等旧钩子时城账/居民已被改小。
+            // 在部众离城前先按既有清偿规则接管这座即将剔除的营寨；王国本体仍由后续灭绝/招安结算。
+            try { ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleCityBeforeExternalCleanup(camp); } catch { }
 
             // 1) 部众离城（仍属流寇国，不 joinCity 别城）
             try
@@ -1430,8 +1433,10 @@ namespace ZongFaZhiExt.States
 
             string cname = SafeCityName(camp);
 
-            // 4) 移除营寨
+                // 4) 移除营寨（2026-12-24：下面 AddAnnals 已记本纪/实录，先打凭证免 removeObject 兜底重记）
+                try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.MarkRecorded(camp); } catch { }
             try { World.world.cities.removeObject(camp); } catch { }
+            ZongFaZhiExt.Cities.StrongholdSystem.RefreshSmoothCityBordersAfterRemoval();
             try { k.data.set(KeyCamp, -1L); } catch { }
 
             // 5) 弃寨 → 清空仇恨
@@ -1787,6 +1792,8 @@ namespace ZongFaZhiExt.States
                 ExtLog.Info("Bandit: [" + k.name + "] 灭（尚有其弹道在飞，待散尽后注销）");
                 return;
             }
+            // 流寇专用清理会先拆所有城再removeObject；趁城/国库数据完整先按财政规则结算。
+            try { ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleBeforeExternalCleanup(k); } catch { }
 
             AddAnnals(k, year, "众散，人不满四，流寇遂灭。");
             Extincted++;
@@ -1849,7 +1856,10 @@ namespace ZongFaZhiExt.States
                         }
                     }
                     catch { }
-                    try { World.world.cities.removeObject(c); } catch (Exception e) { ExtLog.Debug("Bandit.Extinct city remove: " + e.Message); }
+                    // 2026-12-24：流寇灭国已有「众散…流寇遂灭」本纪条，城池随国除不另发逐城「城废」条。
+                    try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.MarkRecorded(c); } catch { }
+                try { World.world.cities.removeObject(c); } catch (Exception e) { ExtLog.Debug("Bandit.Extinct city remove: " + e.Message); }
+                ZongFaZhiExt.Cities.StrongholdSystem.RefreshSmoothCityBordersAfterRemoval();
                 }
                 try { k.data.set(KeyCamp, -1L); } catch { }
             }
@@ -2642,9 +2652,11 @@ namespace ZongFaZhiExt.States
             if (string.IsNullOrEmpty(orig)) orig = "归";
             string suffix = AmnestyArmySuffixes[UnityEngine.Random.Range(0, AmnestyArmySuffixes.Length)];
             string armyName = orig + suffix;
-            long bandId = k.getID();
-            long offererId = offerer.getID();
-            long kingId = -1L; try { kingId = king.data.id; } catch { }
+        long bandId = k.getID();
+        long offererId = offerer.getID();
+        long kingId = -1L; try { kingId = king.data.id; } catch { }
+        // 招安同样先清理城与王国；在改籍/拆城前先结算流寇国库和城账，后续removeObject只认幂等重复。
+        try { ZongFaZhiExt.Economy.FiscalContinuitySystem.PreSettleBeforeExternalCleanup(k); } catch { }
 
             // 0) 部众快照（先取——annal 文案里的「率众 N 人」以它为准；见下）—— 2026-12-21 修：不能只读 k.units！当年 TickBandit 里刚 Recruit 的人（joinKingdom
             //    置了 dirty、k.units 还没刷）会漏掉 → 留在已移除的流寇王国名下 → 之后 isAllowedToLookForEnemies /
@@ -2834,7 +2846,10 @@ namespace ZongFaZhiExt.States
                         }
                     }
                     catch { }
-                    try { World.world.cities.removeObject(c); } catch (Exception e) { ExtLog.Debug("Bandit.Amnesty city remove: " + e.Message); }
+                    // 2026-12-24：受招安已有本纪条，转入的城随国除不另发逐城「城废」条。
+                    try { ZongFaZhiExt.Chronicle.CityPerishedChronicle.MarkRecorded(c); } catch { }
+                try { World.world.cities.removeObject(c); } catch (Exception e) { ExtLog.Debug("Bandit.Amnesty city remove: " + e.Message); }
+                ZongFaZhiExt.Cities.StrongholdSystem.RefreshSmoothCityBordersAfterRemoval();
                 }
                 try { k.data.set(KeyCamp, -1L); } catch { }
             }

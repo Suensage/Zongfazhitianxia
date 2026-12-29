@@ -60,8 +60,21 @@ public static class LifespanRuleCore
     }
 
     /// <summary>
+    /// 2026-12-24：新寿命方案的老死门槛。四个可玩人种读最终 stats 后封顶70（特质加值仍在，但不能无限叠）。
+    /// 染疫者由 OldAgeDeathPatch 在病程期间直接跳过老死；不能靠原版 plague 的-30把成人立刻判成 Age 死。
+    /// </summary>
+    public static float NaturalLifespan(float pStatLifespan, string pCivilization)
+    {
+        float value = pStatLifespan;
+        if (IsRealisticSpecies(pCivilization) && value > LineageRules.REALISTIC_EFFECTIVE_LIFESPAN_CAP)
+            value = LineageRules.REALISTIC_EFFECTIVE_LIFESPAN_CAP;
+        return value;
+    }
+
+    /// <summary>
     /// 老死概率（分则 T6.5）：lifespan 以内 0；[lifespan, lifespan×(1+GRACE)] 内按幂曲线；
     /// 到硬上限必死（1）。原版 sigmoid 在 r=1 时就有 0.08，长局里人人活到 1.36 × 寿命。
+    /// 2026-12-24：GRACE 从8%调为6%，配合50–65基础寿限、最终70封顶，把无瘟疫均值落回65左右。
     /// </summary>
     public static float DeathChance(float pAge, float pLifespan)
     {

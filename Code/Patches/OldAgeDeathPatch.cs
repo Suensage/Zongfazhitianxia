@@ -5,7 +5,7 @@ using HarmonyLib;
 namespace Chinese_Name;
 
 /// <summary>
-/// 老死窗口（2026-11-20 用户裁决：基准人类约八十岁寿终）。
+/// 老死窗口（2026-12-24 新寿命方案：基础寿限50–65，特质后最终封顶70，窗口到1.06倍）。
 ///
 /// 原版过了 lifespan 就用固定 sigmoid（Actor.cs:5694），r=1 时仍有 8% 概率，
 /// 长局里普遍活到 1.36 × 寿命（save2 实测均值 101.7 / 寿命 75 = 一百岁）。
@@ -38,7 +38,12 @@ public class OldAgeDeathPatch : IPatch
         // 三道原版门照旧：法律没开、长生不死、没有寿命值 → 都不判。
         if (!WorldLawLibrary.world_law_old_age.isEnabled()) return false;
         if (__instance.hasTrait("immortal")) return false;
-        float lifespan = __instance.stats["lifespan"];
+        // 病程期间不掷老死：原版 plague 自带 lifespan-30，直接读会把中老年人立刻按 Age 判死。
+        // 新瘟疫的死亡与康复由 EpidemicSystem 年度病程处理；康复移除 trait 后老死自然恢复。
+        if (__instance.hasTrait("plague")) return false;
+        float lifespan = LifespanRuleCore.NaturalLifespan(
+            __instance.stats["lifespan"],
+            __instance.asset != null ? __instance.asset.kingdom_id_civilization : "");
         if (!LifespanRuleCore.IsValidLifespan(lifespan)) return false;
 
         float age = __instance.getAge();

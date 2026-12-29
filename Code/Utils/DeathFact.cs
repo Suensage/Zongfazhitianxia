@@ -24,6 +24,7 @@ public struct DeathFact
     public int age;         // <=0 未知
     public string city;     // 死亡调用后 city 会清空，必须随事实携带
     public string detail;   // 原版 AttackType 子类，只供成句选词，不落盘
+    public string attackType; // 原版 AttackType 枚举名；死亡本纪/列传的「死因」按这个原版分类显示并落盘
     // D213：兽害细分。foe 是类别（beast/vermin/undead/demon/other），foeId 是凶手资产 id。
     // foe 参与成句与死因短词；foeId 只落盘供事后核查，不进正文。
     public string foe;
@@ -42,6 +43,6 @@ public struct DeathFact
     /// <summary>死因带原版攻击类型：新死亡成句时用，冻结后不再依赖。</summary>
     public static DeathFact Of(string pCause, string pDetail)
     {
-        return new DeathFact { cause = pCause, detail = pDetail };
+        return new DeathFact { cause = pCause, detail = pDetail, attackType = pDetail };
     }
 }

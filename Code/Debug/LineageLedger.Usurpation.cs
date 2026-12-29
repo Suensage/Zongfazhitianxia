@@ -49,6 +49,8 @@ internal sealed class DynastyPhaseObservation
     public int year = -1;
     public long land = -1, population = -1, worldLand = -1, worldPopulation = -1;
     public long landRegions = -1;
+    // 2026-12-26 王朝周期律合流：E/H千分数与低置信标记；旧档缺省0=尚无财政证据。
+    public int elitePressurePermille, fiscalDistressPermille, lowConfidenceFiscal;
 }
 
 internal sealed class DynastyPhaseRecord
@@ -61,6 +63,12 @@ internal sealed class DynastyPhaseRecord
 
     public int firstImperialClaimYear = -1;
     public long stableLand = -1, stablePopulation = -1, troughLand = -1, troughPopulation = -1;
+    // 当前王朝的财政观察。新朝代记录默认E=H=0重新积累，旧朝数据不拖入下一轮。
+    public int elitePressurePermille, fiscalDistressPermille, lowConfidenceFiscal;
+    // 只有Inherit()打开；新朝回调消费一次后关闭。旧档缺省false不会被补收；不改现有phase延续语义。
+    public bool fiscalLevyPending;
+    // 新朝清算时保留旧朝E用于确定清算率；清算后新朝自己的E仍从0起。
+    public int inheritedElitePressurePermille;
 
     internal bool IsObserving() => evidenceVersion < DynastyPhaseCore.EvidenceVersion ||
         (phase == DynastyPhaseCore.Inherited && (stableLand <= 0 || stablePopulation <= 0));
@@ -70,7 +78,9 @@ internal sealed class DynastyPhaseRecord
         phase = DynastyPhaseCore.InheritPhase(phase),
         initializedYear = year,
         evidenceVersion = DynastyPhaseCore.EvidenceVersion,
-        initializationSource = "NewDynasty"
+        initializationSource = "NewDynasty",
+        fiscalLevyPending = true,
+        inheritedElitePressurePermille = elitePressurePermille
     };
 
     internal void Migrate(DynastyRecord dynasty, int verifiedClaimYear)

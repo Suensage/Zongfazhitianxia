@@ -262,10 +262,15 @@ internal static class UsurpationSystem
     private static bool MatchesActor(Actor actor, ReignRecord reign) =>
         actor?.data != null && (reign == null || actor.getID() == reign.toId);
 
-    internal static double SuccessPercent(Actor actor, Kingdom kingdom, ReignRecord reign) =>
-        UsurpationCore.SuccessPercent(actor.warfare, kingdom.king.warfare,
+    internal static double SuccessPercent(Actor actor, Kingdom kingdom, ReignRecord reign)
+    {
+        double value = UsurpationCore.SuccessPercent(actor.warfare, kingdom.king.warfare,
             ActualRegent(actor, kingdom, reign), ReadRulerPrestige(kingdom.king, reign, Date.getCurrentYear()),
             UsurpationCore.TraitBonuses(actor.hasTrait).CoupBonus);
+        // 2026-12-29 财政硬后果：高E且连续欠付提高既有篡位图谋成功率（最高+15点）。
+        value += ZongFaZhiExt.Economy.FiscalArrearsLedger.UsurpationSuccessBonus(kingdom);
+        return Math.Min(95.0, value);
+    }
 
     internal static bool ActualRegent(Actor actor, Kingdom kingdom, ReignRecord reign)
     {
@@ -299,9 +304,11 @@ internal static class UsurpationSystem
         {
             successPercent = SuccessPercent(actor, kingdom, reign);
         }
-        return UsurpationCore.IntentMultiplier(actor.hasTrait(TraitIds.COVETOUS),
+        double intent = UsurpationCore.IntentMultiplier(actor.hasTrait(TraitIds.COVETOUS),
             regent && actor.hasTrait(TraitIds.DOMINEERING), actor.hasTrait(TraitIds.LOYAL), filialToRoyalKin,
             orderly, deliberate, riskTaking, actor.hasTrait(TraitIds.STRENGTH_ADMIRING), successPercent, Total(ruler));
+        // 2026-12-29 财政硬后果：E≥700且连续欠付≥2年，放大既有篡位图谋权重（最高4倍），不新造无资格者。
+        return intent * ZongFaZhiExt.Economy.FiscalArrearsLedger.UsurpationIntentMultiplier(kingdom);
     }
 
     private static bool Motive(Actor actor, Actor ruler) =>

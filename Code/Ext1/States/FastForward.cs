@@ -26,8 +26,10 @@ namespace ZongFaZhiExt.States
     {
         private const string TabId = "cn_patriarchal";
         private const string ButtonId = "cn_patriarchal_ff10";
-        private const string IconPath = "ui/Icons/iconClockXSonic";
-        private const string FallbackIcon = "ui/Icons/iconClockX5";
+        private const string TipTitle = "快进10年";
+        private const string TipDescription = "以游戏最快速度向前推进10年，抵达后自动恢复原速度；再点一次可取消。中途自行暂停、调整速度或读档会结束快进。";
+        // 2026-12-29: Ext1-only button uses its own generated icon, with no vanilla fallback.
+        private const string IconPath = "ui/Icons/ext1_custom/iconExt1FastForward";
 
         /// <summary>快进年数。</summary>
         public const int FF_YEARS = 10;
@@ -284,12 +286,13 @@ namespace ZongFaZhiExt.States
 
                 if (tab.transform.Find(ButtonId) != null) return true;
 
-                Sprite icon = null;
-                try { icon = SpriteTextureLoader.getSprite(IconPath); } catch { }
-                if (icon == null)
-                {
-                    try { icon = SpriteTextureLoader.getSprite(FallbackIcon); } catch { }
-                }
+            Sprite icon = null;
+            try { icon = SpriteTextureLoader.getSprite(IconPath); } catch { }
+            if (icon == null)
+            {
+                ExtLog.Warn("FastForward: Ext1原创图标未加载 " + IconPath);
+                return false;
+            }
 
                 PowerButton button = PowerButtonCreator.CreateSimpleButton(
                     ButtonId, new UnityAction(Toggle), icon, tab.transform);
@@ -297,12 +300,16 @@ namespace ZongFaZhiExt.States
                 TipButton tip = button.GetComponent<TipButton>();
                 if (tip != null)
                 {
-                    tip.textOnClick = ButtonId;
-                    tip.textOnClickDescription = ButtonId + "_description";
+                    // 2026-12-29: literal hover name/help; the old raw locale keys were absent.
+                    tip.showOnClick = true;
+                    tip.textOnClick = TipTitle;
+                    tip.textOnClickDescription = TipDescription;
                     tip.text_description_2 = string.Empty;
                     tip.text_override_non_steam = string.Empty;
                     tip.description_override_non_steam = string.Empty;
                 }
+                // TipButton hover did not appear in the live run; use the working shared Tooltip bridge.
+                Chinese_Name.ui.kit.UiRowTip.Attach(button.gameObject, TipTitle, TipDescription);
 
                 tab.AddPowerButton("Default", button);
                 tab.UpdateLayout();

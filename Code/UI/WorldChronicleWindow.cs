@@ -491,6 +491,10 @@ namespace Chinese_Name.ui
                     pChar = "亡";
                     pColor = UiPalette.SealInk;
                     return;
+                case WorldChronicle.RankFiscal:
+                    pChar = "财";
+                    pColor = UiPalette.SlabGold;
+                    return;
                 default:
                     pChar = "纪";
                     pColor = UiPalette.SlabInkFaint;
